@@ -45,7 +45,7 @@ const Services: React.FC<ServicesProps> = ({ onSelectService }) => (
         <p className="text-sm font-semibold text-[#8a6a3f] mb-3">Services</p>
         <h2 className="serif text-3xl md:text-[2.75rem] leading-tight text-intel-dark">
           Tailored for your{' '}
-          <RollingWords words={ROLLING} underline className="italic text-serene-green" />
+          <RollingWords words={ROLLING} className="text-serene-green" />
         </h2>
         <p className="mt-4 text-base md:text-lg text-intel-dark/65 leading-relaxed">
           Specialised care pathways for the emotional and practical needs of individuals, students and organisations.
@@ -58,7 +58,7 @@ const Services: React.FC<ServicesProps> = ({ onSelectService }) => (
         <FadeIn key={id} delay={idx * 80} className="h-full">
           <button
             onClick={() => onSelectService(id)}
-            className={`group h-full w-full text-left flex flex-col rounded-[32px] ${card} p-7 md:p-8 transition-all duration-500 ease-bounce hover:-translate-y-1.5 hover:shadow-[0_16px_36px_rgba(26,26,26,0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-serene-green`}
+            className={`group h-full w-full text-left flex flex-col rounded-[32px] ${card} p-7 md:p-8 shadow-[0_2px_24px_rgba(26,26,26,0.09)] transition-all duration-500 ease-bounce hover:-translate-y-1.5 hover:shadow-[0_16px_36px_rgba(26,26,26,0.14)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-serene-green`}
           >
             <span className={`w-14 h-14 rounded-full bg-white/80 shadow-sm flex items-center justify-center transition-transform duration-500 ease-bounce group-hover:-rotate-12 group-hover:scale-110 ${tile}`} aria-hidden="true">
               <Icon size={24} />
