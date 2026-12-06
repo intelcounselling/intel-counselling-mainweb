@@ -10,5 +10,5 @@ export const CLINIC = {
 };
 
 // Separate, school-issued Mindbridge portal (not the site account)
-export const SCHOOL_PORTAL_URL = 'https://student.intelcounselling.com/login';
+export const SCHOOL_PORTAL_URL = 'https://student.intelcounselling.in/login';
 

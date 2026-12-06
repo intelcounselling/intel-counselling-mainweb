@@ -119,7 +119,7 @@ export default function Login() {
     <div className="min-h-screen flex relative bg-surface-50 overflow-hidden">
       {welcome && <WelcomeSplash {...welcome} onDone={() => navigate(welcome.dest, { replace: true })} />}
       <a
-        href="https://intelcounselling.com"
+        href="https://intelcounselling.in"
         className="absolute top-5 right-5 inline-flex items-center gap-2 px-4 py-2 rounded-full border-2 border-surface-200 bg-white text-sm font-semibold text-surface-700 hover:border-surface-300 hover:shadow-sm z-50"
       >
         <ArrowLeft className="w-4 h-4" />

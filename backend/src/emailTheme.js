@@ -23,7 +23,7 @@ const C = {
 
 const SERIF = "Georgia, 'Times New Roman', serif";
 const SANS = "'Segoe UI', Helvetica, Arial, sans-serif";
-const SITE = () => process.env.PUBLIC_BASE_URL || 'https://intelcounselling.com';
+const SITE = () => process.env.PUBLIC_BASE_URL || 'https://intelcounselling.in';
 
 export const TINT = { sage: C.sage, sky: C.sky, lavender: C.lavender, peach: C.peach, cream: C.cream };
 

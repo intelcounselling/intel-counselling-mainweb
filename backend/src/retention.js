@@ -23,7 +23,7 @@ const ago = (d) => new Date(Date.now() - d * DAY).toISOString();
 async function sendWarning(user, deleteOn) {
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) return console.log(`[retention] (no BREVO_API_KEY) would warn ${user.email}`);
-  const site = process.env.PUBLIC_BASE_URL || 'https://intelcounselling.com';
+  const site = process.env.PUBLIC_BASE_URL || 'https://intelcounselling.in';
   await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json', 'api-key': apiKey },
