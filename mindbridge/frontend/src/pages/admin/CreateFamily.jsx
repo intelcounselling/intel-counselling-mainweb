@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { Plus, Trash2, ArrowLeft, Download, UserPlus } from 'lucide-react';
+import { Plus, ArrowLeft, Download, UserPlus } from 'lucide-react';
+import { HoldDelete } from '../../components/ui/HoldButton';
 import { Card, Button, Input, Modal, EmptyState, PageHeader } from '../../components/ui';
 import { useToast } from '../../components/ui/Toast';
 import api from '../../lib/axios';
@@ -77,10 +78,11 @@ export default function CreateFamily() {
           {students.map((s, i) => (
             <div key={i} className="p-5 bg-surface-50 rounded-2xl border border-surface-200 relative">
               {i > 0 && (
-                <button onClick={() => removeStudent(i)}
-                  className="absolute top-3 right-3 p-1.5 hover:bg-red-50 hover:text-red-500 rounded-lg transition-colors">
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="absolute top-3 right-3">
+                  <HoldDelete size="sm" doneLabel="Removed" resetAfter={0} onHold={() => removeStudent(i)}>
+                    Hold to remove
+                  </HoldDelete>
+                </div>
               )}
               <p className="text-xs font-semibold text-surface-400 uppercase tracking-wide mb-3">
                 {i === 0 ? 'Student' : `Sibling ${i + 1}`}
@@ -121,10 +123,11 @@ export default function CreateFamily() {
           {parents.map((p, i) => (
             <div key={i} className="p-5 bg-surface-50 rounded-2xl border border-surface-200 relative">
               {i > 0 && (
-                <button onClick={() => removeParent(i)}
-                  className="absolute top-3 right-3 p-1.5 hover:bg-red-50 hover:text-red-500 rounded-lg transition-colors">
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="absolute top-3 right-3">
+                  <HoldDelete size="sm" doneLabel="Removed" resetAfter={0} onHold={() => removeParent(i)}>
+                    Hold to remove
+                  </HoldDelete>
+                </div>
               )}
               <p className="text-xs font-semibold text-surface-400 uppercase tracking-wide mb-3">
                 Parent {i + 1}

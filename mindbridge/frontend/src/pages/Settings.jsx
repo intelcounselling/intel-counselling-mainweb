@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User, Lock, Phone, Save, CheckCircle, Eye, EyeOff, Shield } from 'lucide-react';
 import { Card, Button, Input, PageHeader } from '../components/ui';
+import { HoldDelete } from '../components/ui/HoldButton';
 import { useToast } from '../components/ui/Toast';
 import useAuthStore from '../store/authStore';
 import api from '../lib/axios';
@@ -312,7 +313,6 @@ function DataRightsCard() {
   };
 
   const requestDeletion = async () => {
-    if (!window.confirm('Ask Intel Counselling to delete your account and all your data? This cannot be undone once done.')) return;
     setBusy('delete');
     try {
       await api.post('/auth/deletion-request');
@@ -333,7 +333,9 @@ function DataRightsCard() {
       <p className="text-sm text-surface-500 mb-4">Get a copy of everything we hold about you, or ask us to delete your account and data.</p>
       <div className="flex flex-wrap gap-3">
         <Button variant="outline" loading={busy === 'download'} onClick={download}>Download my data</Button>
-        <Button variant="danger" loading={busy === 'delete'} onClick={requestDeletion}>Request account deletion</Button>
+        <HoldDelete doneLabel="Requested" disabled={busy === 'delete'} onHold={requestDeletion}>
+          Hold to request account deletion
+        </HoldDelete>
       </div>
     </Card>
   );

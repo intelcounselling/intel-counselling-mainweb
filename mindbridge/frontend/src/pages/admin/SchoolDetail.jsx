@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router-dom';
 import { Users, Plus, Download, School, ArrowLeft, Trash2, Mail, Phone, MoreVertical, LayoutDashboard, ChevronDown, ChevronRight } from 'lucide-react';
 import { Card, Button, Spinner, EmptyState, Badge, Modal, PageHeader, StatCard } from '../../components/ui';
 import SeverityBadge from '../../components/charts/SeverityBadge';
+import { HoldDelete } from '../../components/ui/HoldButton';
 import { useToast } from '../../components/ui/Toast';
 import api from '../../lib/axios';
 import { formatDate, formatRelative } from '../../utils/formatters';
@@ -198,10 +199,9 @@ export default function SchoolDetail() {
             </p>
             <div className="flex justify-end gap-3 pt-4">
               <Button variant="outline" onClick={() => setDeleteUserModal(null)}>Cancel</Button>
-              <Button variant="primary" className="bg-red-600 hover:bg-red-700 text-white border-transparent"
-                onClick={() => deleteMutation.mutate(deleteUserModal.id)} loading={deleteMutation.isPending}>
-                Delete Student
-              </Button>
+              <HoldDelete disabled={deleteMutation.isPending} onHold={() => deleteMutation.mutate(deleteUserModal.id)}>
+                Hold to delete student
+              </HoldDelete>
             </div>
           </div>
         )}
@@ -217,10 +217,9 @@ export default function SchoolDetail() {
           </div>
           <div className="flex justify-end gap-3 pt-4">
             <Button variant="outline" onClick={() => setDeleteSchoolModal(false)}>Cancel</Button>
-            <Button variant="primary" className="bg-red-600 hover:bg-red-700 text-white border-transparent"
-              onClick={() => deleteSchoolMutation.mutate(id)} loading={deleteSchoolMutation.isPending}>
-              Yes, Delete School
-            </Button>
+            <HoldDelete disabled={deleteSchoolMutation.isPending} onHold={() => deleteSchoolMutation.mutate(id)}>
+              Hold to delete school
+            </HoldDelete>
           </div>
         </div>
       </Modal>

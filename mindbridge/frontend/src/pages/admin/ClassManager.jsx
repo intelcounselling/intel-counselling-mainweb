@@ -6,6 +6,7 @@ import { Card, Button, Input, Spinner, EmptyState, PageHeader } from '../../comp
 import { useToast } from '../../components/ui/Toast';
 import api from '../../lib/axios';
 import ClassStudentModal from './ClassStudentModal';
+import { HoldDelete } from '../../components/ui/HoldButton';
 
 function ClassForm({ onSubmit, loading, initial = {} }) {
   const [name, setName] = useState(initial.name || '');
@@ -160,14 +161,9 @@ export default function ClassManager() {
                   >
                     <Pencil className="w-4 h-4" />
                   </button>
-                  <button
-                    onClick={() => { if (confirm(`Delete class "${cls.name}"?`)) deleteMutation.mutate(cls.id); }}
-                    className="p-2 hover:bg-red-50 rounded-lg text-surface-500 hover:text-red-600 transition-colors"
-                    title="Delete Class"
-                    aria-label="Delete class"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <HoldDelete size="sm" icon={<Trash2 className="w-4 h-4" />} onHold={() => deleteMutation.mutate(cls.id)}>
+                    Hold to delete
+                  </HoldDelete>
                 </div>
               </div>
             )}

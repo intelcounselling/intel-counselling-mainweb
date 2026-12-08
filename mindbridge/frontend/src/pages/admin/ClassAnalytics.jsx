@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link } from 'react-router-dom';
 import { Users, Plus, ArrowLeft, Trash2, Search, UserPlus } from 'lucide-react';
 import { Card, Button, Spinner, EmptyState, Badge, Modal, Input, PageHeader, StatCard } from '../../components/ui';
+import { HoldDelete } from '../../components/ui/HoldButton';
 import SeverityBadge from '../../components/charts/SeverityBadge';
 import { useToast } from '../../components/ui/Toast';
 import api from '../../lib/axios';
@@ -179,10 +180,9 @@ export default function ClassAnalytics() {
             </p>
             <div className="flex justify-end gap-3 pt-4">
               <Button variant="outline" onClick={() => setDeleteUserModal(null)}>Cancel</Button>
-              <Button variant="danger"
-                onClick={() => deleteMutation.mutate(deleteUserModal.id)} loading={deleteMutation.isPending}>
-                Delete Student
-              </Button>
+              <HoldDelete disabled={deleteMutation.isPending} onHold={() => deleteMutation.mutate(deleteUserModal.id)}>
+                Hold to delete student
+              </HoldDelete>
             </div>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, FileText, Trash2, Lock, Unlock, TrendingUp } from 'lucide-react';
+import { Plus, FileText, Lock, Unlock, TrendingUp } from 'lucide-react';
+import { HoldDelete } from './ui/HoldButton';
 import { Card, Button, Input, Spinner, EmptyState } from './ui';
 import { useToast } from './ui/Toast';
 import RadarChart from './charts/RadarChart';
@@ -120,12 +121,9 @@ function NoteCard({ note, onDelete }) {
             </div>
           )}
           <div className="flex justify-end pt-2">
-            <button
-              onClick={() => { if (confirm('Delete this note?')) onDelete(note.id); }}
-              className="flex items-center gap-1.5 text-xs text-red-600 hover:text-red-700 px-2 py-1 rounded-lg hover:bg-red-50 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Delete
-            </button>
+            <HoldDelete size="sm" onHold={() => onDelete(note.id)}>
+              Hold to delete
+            </HoldDelete>
           </div>
         </div>
       )}

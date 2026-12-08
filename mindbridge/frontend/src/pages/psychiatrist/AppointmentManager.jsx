@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, List, LayoutGrid, X, Edit2, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, List, LayoutGrid, X, Edit2 } from 'lucide-react';
+import { HoldDelete } from '../../components/ui/HoldButton';
 import { Card, Button, Modal, Input, Select, Spinner, Badge, PageHeader } from '../../components/ui';
 import SeverityBadge from '../../components/charts/SeverityBadge';
 import { useToast } from '../../components/ui/Toast';
@@ -92,10 +93,10 @@ function AppointmentDetailModal({ appointment, onClose, onUpdate, onDelete }) {
     <Modal isOpen title="Appointment Details" onClose={onClose} size="md"
       footer={
         <div className="flex justify-between">
-          <Button variant="danger" size="sm" icon={<Trash2 className="w-4 h-4" />}
-            loading={deleteMutation.isPending} onClick={() => deleteMutation.mutate()}>
-            Cancel Appointment
-          </Button>
+          <HoldDelete size="sm" doneLabel="Cancelled" disabled={deleteMutation.isPending}
+            onHold={() => deleteMutation.mutate()}>
+            Hold to cancel appointment
+          </HoldDelete>
           <Button variant="primary" size="sm" loading={updateMutation.isPending}
             onClick={() => updateMutation.mutate()}>
             Save Changes
