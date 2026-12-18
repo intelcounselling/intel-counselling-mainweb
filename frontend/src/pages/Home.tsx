@@ -9,6 +9,7 @@ import InquiryForm from '../components/InquiryForm';
 import FadeIn from '../components/FadeIn';
 import WaveDivider from '../components/WaveDivider';
 import { Layer, ApproachLayer } from '../components/Layers';
+import { SHOW_GALLERY } from '../utils/site';
 
 const Home: React.FC = () => {
   const navigate = useNavigate();
@@ -32,10 +33,15 @@ const Home: React.FC = () => {
         <Services onSelectService={(view) => navigate(`/services/${view}`)} />
       </section>
 
-      <WaveDivider from="#F7EBD3" to="#1A1A1A" flip />
-      <Gallery />
-
-      <WaveDivider from="#1A1A1A" to="#F7EBD3" />
+      {SHOW_GALLERY ? (
+        <>
+          <WaveDivider from="#F7EBD3" to="#1A1A1A" flip />
+          <Gallery />
+          <WaveDivider from="#1A1A1A" to="#F7EBD3" />
+        </>
+      ) : (
+        <WaveDivider from="#F7EBD3" to="#F7EBD3" />
+      )}
       <Layer id="founders" zIndex={20} className="bg-[#F7EBD3]">
         <Founders />
       </Layer>

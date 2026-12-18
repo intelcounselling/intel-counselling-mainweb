@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { LogIn, LogOut, Menu, X, UserRound, Compass, HeartHandshake, ClipboardList, Users, Images, GraduationCap, School } from 'lucide-react';
 import { clearAuthSession, authHeaders, useAuthUser } from '../utils/auth';
-import { SCHOOL_PORTAL_URL } from '../utils/site';
+import { SCHOOL_PORTAL_URL, SHOW_GALLERY } from '../utils/site';
 
 interface NavbarProps {
   onBookClick: () => void;
@@ -15,7 +15,7 @@ const NAV_LINKS = [
   { id: 'assessments', label: 'Assessments' },
   { id: 'gallery', label: 'Gallery' },
   { id: 'founders', label: 'Our team' },
-];
+].filter((l) => SHOW_GALLERY || l.id !== 'gallery');
 
 // Icon + tint for each link in the mobile menu
 const MENU_STYLE: Record<string, { icon: React.ElementType; tint: string }> = {
