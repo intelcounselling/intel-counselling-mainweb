@@ -1,5 +1,7 @@
-// /api/admin — the private back-office site. Super admin only.
+// /api/admin — the private back-office site. One Google account only.
 import express from 'express';
+import rateLimit from 'express-rate-limit';
+import { OAuth2Client } from 'google-auth-library';
 import { createRequire } from 'module';
 import {
   listBookings, getBooking, listSessionOrdersWithoutEmails, listOrders, getOrder,
@@ -11,14 +13,31 @@ import { settleRazorpayPayment } from '../api/verify-payment.js';
 import { buildBookingEmails, sendBrevo, recoverBooking } from '../api/send-booking-email.js';
 
 const require = createRequire(import.meta.url);
+const jwt = require('jsonwebtoken');
 
-// The school portal's sign-in and access log, loaded on first use: they need the
-// portal database, which the public booking API must not depend on.
-const portalGuards = [
-  (req, res, next) => require('../mindbridge/middleware/audit.middleware.js').auditLog(req, res, next),
-  (req, res, next) => require('../mindbridge/middleware/auth.middleware.js').verifyToken(req, res, next),
-  (req, res, next) => require('../mindbridge/middleware/auth.middleware.js').requireRole('SUPER_ADMIN')(req, res, next),
-];
+// The portal's access log, loaded on first use: it needs the portal database,
+// which the public booking API must not depend on.
+const accessLog = (req, res, next) => require('../mindbridge/middleware/audit.middleware.js').auditLog(req, res, next);
+
+// Client records open for one Google account, not for any school portal password.
+const PURPOSE = 'admin-google'; // the portal refuses tokens that carry a purpose
+const owner = () => (process.env.ADMIN_LOGIN_EMAIL || 'intelcounselling@gmail.com').toLowerCase();
+
+export function adminOnly(req, res, next) {
+  try {
+    const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
+    const claims = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+    if (claims.purpose !== PURPOSE || claims.email !== owner()) throw new Error('not an admin token');
+    req.user = { id: claims.email, role: 'SUPER_ADMIN' };
+    next();
+  } catch {
+    res.status(401).json({ error: 'Please sign in again.' });
+  }
+}
+
+const googleClient = new OAuth2Client();
+const verifyWithGoogle = async (idToken) =>
+  (await googleClient.verifyIdToken({ idToken, audience: process.env.GOOGLE_CLIENT_ID })).getPayload();
 
 const summary = (b) => ({
   id: b.id, orderId: b.order_id, name: b.name, email: b.email, date: b.appointment_date,
@@ -26,10 +45,29 @@ const summary = (b) => ({
 });
 const detailsOf = (b) => (b.details ? JSON.parse(decrypt(b.details, b.details_iv)) : null);
 
-export function createAdminRouter(guards = portalGuards) {
+export function createAdminRouter(guards = [accessLog, adminOnly], { verify = verifyWithGoogle, log = [accessLog] } = {}) {
   const router = express.Router();
-  router.use(...guards);
   router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+  const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: { error: 'Too many attempts. Try again in a few minutes.' } });
+  router.post('/google-login', ...log, limiter, async (req, res) => {
+    if (!process.env.GOOGLE_CLIENT_ID) return res.status(503).json({ error: 'Google sign-in is not set up on the server.' });
+    const { credential } = req.body || {};
+    if (typeof credential !== 'string' || credential.length > 4096) return res.status(400).json({ error: 'Missing Google credential' });
+    let payload;
+    try {
+      payload = await verify(credential);
+    } catch {
+      return res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
+    }
+    if (!payload?.email || payload.email_verified !== true) return res.status(401).json({ error: 'Your Google account email is not verified.' });
+    const email = payload.email.toLowerCase();
+    if (email !== owner()) return res.status(403).json({ error: 'This Google account cannot use the admin site.' });
+    req.user = { id: email, role: 'SUPER_ADMIN' };
+    res.json({ token: jwt.sign({ purpose: PURPOSE, email }, process.env.JWT_ACCESS_SECRET, { expiresIn: '8h' }) });
+  });
+
+  router.use(...guards);
 
   router.get('/bookings', async (req, res) => {
     const rows = (await listBookings()).map(summary);

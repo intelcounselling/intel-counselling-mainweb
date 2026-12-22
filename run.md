@@ -236,8 +236,10 @@ Screens live in the separate private repository `intel-counselling-admin`; the A
 2. Deploy the public frontend (the booking form now reads open slots from the server).
 3. Create a Vercel project from `intel-counselling-admin` (framework: Vite) and add the `admin`
    DNS record it asks for.
-4. Keep `ADMIN_MFA` on. The admin signs in with the school portal's super admin account; if that
-   account is flagged for a password reset, change the password in the portal first.
+4. Sign-in is Google only, for `intelcounselling@gmail.com` (override: `ADMIN_LOGIN_EMAIL`). Set
+   `GOOGLE_CLIENT_ID` on Render and the same value as `VITE_GOOGLE_CLIENT_ID` on the admin Vercel
+   project, and add `https://admin.intelcounselling.in` to that client's authorised JavaScript origins.
+   Keep 2-Step Verification on for that Google account. School portal sign-ins do not open the admin API.
 
 Booked sessions keep their intake (encrypted) for 12 months, then it is deleted automatically.
 
@@ -247,8 +249,7 @@ Booked sessions keep their intake (encrypted) for 12 months, then it is deleted 
 
 With `CLIENT_DATABASE_URL` set, client accounts, assessment results, orders, consents, availability and
 bookings live there; the school portal stays on `DATABASE_URL`. Unset, everything is shared as before.
-School family-package payments are recorded with the client orders. The admin still signs in with the
-portal super admin.
+School family-package payments are recorded with the client orders.
 
 Switching over (quiet hour; the site is down meanwhile):
 
