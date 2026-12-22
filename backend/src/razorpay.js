@@ -26,6 +26,7 @@ function authHeader() {
 async function call(path, { method = 'GET', body } = {}) {
   const res = await fetch(`${API}${path}`, {
     method,
+    signal: AbortSignal.timeout(10_000), // a hung call would stall the slot queue
     headers: { Authorization: authHeader(), 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -47,6 +48,8 @@ export function createRazorpayOrder({ amountRupees, receipt, notes }) {
 }
 
 export const fetchPayment = (paymentId) => call(`/payments/${encodeURIComponent(paymentId)}`);
+
+export const fetchOrderPayments = (razorpayOrderId) => call(`/orders/${encodeURIComponent(razorpayOrderId)}/payments`);
 
 export const capturePayment = (paymentId, amountPaise) =>
   call(`/payments/${encodeURIComponent(paymentId)}/capture`, {

@@ -1,5 +1,7 @@
 import crypto from 'crypto';
-import { createOrder, setOrderGatewayId } from '../db.js';
+import { createOrder, setOrderGatewayId, setOrderBooking, setOrderSlot } from '../db.js';
+import { openSlots, holderId, withSlotLock } from '../availability.js';
+import { encrypt } from '../encryption.js';
 import { getPrices } from '../pricing.js';
 import { authenticateRequest } from '../token.js';
 import { INTELL_SERVICE_ID, INTELL_MODULE_B_ID, intellAccess, intellPriceFor } from '../intell.js';
@@ -23,7 +25,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { serviceId, serviceName, customerName, customerEmail, customerPhone } = req.body || {};
+    const { serviceId, serviceName, customerName, customerEmail, customerPhone, booking } = req.body || {};
 
     // Prices live server-side only. DEMO_MODE=true makes every service ₹1 (see src/pricing.js).
     let orderAmount = getPrices()[serviceId];
@@ -58,15 +60,51 @@ export default async function handler(req, res) {
     const orderId = 'ORDER_' + crypto.randomBytes(8).toString('hex');
     const description = String(serviceName || 'Consultation').slice(0, 200);
 
-    const rzpOrder = await createRazorpayOrder({
-      amountRupees: orderAmount,
-      receipt: orderId,
-      notes: { order_id: orderId, service_id: serviceId },
-    });
+    const startOrder = async () => {
+      const order = await createRazorpayOrder({
+        amountRupees: orderAmount,
+        receipt: orderId,
+        notes: { order_id: orderId, service_id: serviceId },
+      });
+      // Persist the order server-side so payment status is never trusted from the client
+      await createOrder(orderId, serviceId, orderAmount, buyerId);
+      await setOrderGatewayId(orderId, order.id);
+      return order;
+    };
 
-    // Persist the order server-side so payment status is never trusted from the client
-    await createOrder(orderId, serviceId, orderAmount, buyerId);
-    await setOrderGatewayId(orderId, rzpOrder.id);
+    const isSession = serviceId.startsWith('session');
+    let rzpOrder;
+    if (isSession) {
+      const { toName, customerEmail: email, appointmentDate: date, appointmentTime: time } = booking || {};
+      if (![toName, email, date, time].every((v) => typeof v === 'string' && v)) {
+        return res.status(400).json({ error: 'Please refresh the page and try again.' });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please check your email address.' });
+      }
+      // Check and hold together, so two people cannot pay for one slot
+      rzpOrder = await withSlotLock(async () => {
+        const holder = holderId(email);
+        if (!(await openSlots(date, Date.now(), holder)).includes(time)) return null;
+        const order = await startOrder();
+        await setOrderSlot(orderId, date, time, holder, Date.now() + 15 * 60 * 1000);
+        return order;
+      });
+      if (!rzpOrder) {
+        return res.status(409).json({ error: 'That time has just been taken. Please choose another.', code: 'SLOT_TAKEN' });
+      }
+    } else {
+      rzpOrder = await startOrder();
+    }
+
+    // Saved before the customer can pay, so the booking survives a closed tab.
+    // If this fails the request fails and no payment window opens.
+    if (isSession) {
+      const { _customerSent, _adminSent, _meetLink, _bookerId, ...fields } = booking;
+      if (fields.shareIntellReport === true) fields._bookerId = await authenticateRequest(req);
+      const { encrypted, iv } = encrypt(JSON.stringify({ ...fields, orderId, isFree: false }));
+      await setOrderBooking(orderId, encrypted, iv);
+    }
 
     res.status(200).json({
       orderId,

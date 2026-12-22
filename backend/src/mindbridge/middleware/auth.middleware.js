@@ -32,6 +32,8 @@ async function verifyToken(req, res, next) {
       // Fallback to JWT if Firebase fails or isn't initialized
       try {
         payload = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+        // Tokens with a purpose (the step before the emailed code) are not sign-ins
+        if (payload.purpose) return res.status(401).json({ error: 'Invalid token' });
       } catch (err) {
         if (err.name === 'TokenExpiredError') {
           return res.status(401).json({ error: 'Token expired', code: 'TOKEN_EXPIRED' });

@@ -2,7 +2,11 @@ import PDFDocument from 'pdfkit';
 import { escapeHtml, plainText } from '../escape.js';
 import { emailLayout, p as para, panel, facts, button, h3 } from '../emailTheme.js';
 import crypto from 'crypto';
-import { getOrder, markOrderUsed, releaseOrder, getResultFull, createBooking } from '../db.js';
+import { getOrder, markOrderUsed, releaseOrder, getResultFull, createBooking, getBookingsByOrder, setOrderBooking, getUnsentBookingOrderIds, getUnconfirmedBookingOrders, purgeUnpaidBookings, setOrderSlot, purgeOldBookingDetails, purgeOldOrderBookings } from '../db.js';
+import { fetchOrderPayments } from '../razorpay.js';
+import { settleRazorpayPayment } from './verify-payment.js';
+import { encrypt, decrypt } from '../encryption.js';
+import { openSlots, holderId, withSlotLock } from '../availability.js';
 import { createMeetLink } from '../meet.js';
 import { authenticateRequest } from '../token.js';
 import { getAccountById } from '../db.js';
@@ -238,7 +242,294 @@ function createPdfBufferBase64(details) {
   });
 }
 
+// Brevo payloads for one booking. Used when first sending and when the admin resends.
+export async function buildBookingEmails(fields, meetLink, { isFree = false, bookerId = null } = {}) {
+  const {
+    toName, customerEmail, serviceName, appointmentDate, appointmentTime, sessionMode, rescheduleInfo,
+    fullDetails, shareAssessmentResult, careerResult, clinicalResult, shareIntellReport,
+  } = fields;
+  const details = fullDetails || {};
+  const isOnline = sessionMode && sessionMode.toLowerCase().includes('online');
+    const meetBlock = meetLink
+      ? panel(`<strong>Your Google Meet link</strong><br/><a href="${escapeHtml(meetLink)}" style="color:#1C3F39;">${escapeHtml(meetLink)}</a>`, 'sky')
+      : '';
+    const sessionBadge = isOnline ? '🌐 Online (Virtual)' : '🏢 In-Person';
+    const rescheduleText = rescheduleInfo || 'To reschedule, please reply to this email at least 24 hours in advance.';
+
+    // ── Customer HTML (Simplified Thank You) ──────────────────────────────────
+    const customerHtml = emailLayout({
+      title: 'Thank you for choosing Intel Counselling',
+      preheader: 'We have received your booking and payment.',
+      eyebrow: 'Booking received',
+      heading: `Thank you, ${escapeHtml(toName)}`,
+      body:
+        para('We have received your booking request and payment. Thank you for choosing <strong>Intel Counselling</strong> as your partner in healing.') +
+        panel(
+          '<strong>What happens next</strong><br/>Our team is reviewing your intake details now and will contact you shortly to confirm your session and share anything you need.',
+          'sage'
+        ) +
+        h3('Your session') +
+        facts([
+          ['Date', escapeHtml(appointmentDate)],
+          ['Time', escapeHtml(appointmentTime)],
+          ['Format', isOnline ? 'Online (Google Meet)' : 'In person'],
+          ['Service', escapeHtml(serviceName || '')],
+        ]) +
+        meetBlock +
+        para(escapeHtml(rescheduleText), 'font-size:14px;color:#8a847a;'),
+    });
+
+    // ── Admin HTML (Focus on Logistics & Intake) ───────────────────────────────
+    const adminHtml = emailLayout({
+      title: 'New booking',
+      preheader: `${plainText(toName)} booked ${plainText(appointmentDate)} at ${plainText(appointmentTime)}`,
+      eyebrow: 'New session booking',
+      heading: `Patient: ${escapeHtml(toName)}`,
+      audience: 'team',
+      body:
+        facts([
+          ['When', `<strong>${escapeHtml(appointmentDate)} at ${escapeHtml(appointmentTime)}</strong>`],
+          ['Mode', sessionBadge],
+          ['Meet link', meetLink ? `<a href="${escapeHtml(meetLink)}" style="color:#1C3F39;">${escapeHtml(meetLink)}</a>` : ''],
+          ['Concerns', escapeHtml(details.mainConcerns?.join(', ')) || 'General'],
+        ]) +
+        panel('<strong>Action required</strong><br/>A complete intake PDF with all questionnaire answers is attached. Please review it before the session.', 'peach'),
+    });
+
+    // Generate PDF Base64
+    let attachmentBase64 = null;
+    try {
+      if (fullDetails) {
+        console.log('Generating intake PDF...');
+        attachmentBase64 = await createPdfBufferBase64(fullDetails);
+        console.log('Intake PDF generated. Length:', attachmentBase64.length);
+      }
+    } catch (pdfErr) {
+      console.error('Failed to generate PDF:', pdfErr);
+    }
+
+    // Generate Career Assessment PDF if shared
+    let careerPdfBase64 = null;
+    if (shareAssessmentResult && careerResult) {
+      try {
+        const appointmentObj = {
+          sessionMode: sessionMode,
+          date: appointmentDate,
+          time: appointmentTime
+        };
+        const registrationObj = {
+          name: toName,
+          email: customerEmail,
+          phone: details.phone || '',
+          age: details.age || '',
+          gender: details.gender || ''
+        };
+        careerPdfBase64 = await createCareerPdfBufferBase64(registrationObj, appointmentObj, careerResult);
+      } catch (careerPdfErr) {
+        console.error('Failed to generate career assessment PDF:', careerPdfErr);
+      }
+    }
+
+    // Generate Clinical Assessment PDF if shared
+    let clinicalPdfBase64 = null;
+    if (shareAssessmentResult && clinicalResult) {
+      try {
+        const appointmentObj = {
+          sessionMode: sessionMode,
+          date: appointmentDate,
+          time: appointmentTime
+        };
+        const registrationObj = {
+          name: toName,
+          email: customerEmail,
+          phone: details.phone || '',
+          age: details.age || '',
+          gender: details.gender || ''
+        };
+        clinicalPdfBase64 = await createClinicalPdfBufferBase64(registrationObj, appointmentObj, clinicalResult);
+      } catch (clinicalPdfErr) {
+        console.error('Failed to generate clinical assessment PDF:', clinicalPdfErr);
+      }
+    }
+
+    // Intel Student Assessments: a signed-in buyer who shares their results gets
+    // the full report (all tests, profile, answers) attached for the counsellor.
+    let intellPdfBase64 = null;
+    if (shareIntellReport === true) {
+      try {
+        const access = bookerId ? await intellAccess(bookerId) : { a: false };
+        if (access.a) {
+          const intellResults = (await loadIntellResults(bookerId)).filter((r) => access.b || /^intell_/.test(r.testId));
+          if (intellResults.length) {
+            intellPdfBase64 = (await reportBuffer(await getAccountById(bookerId), intellResults, access.b)).toString('base64');
+          }
+        }
+      } catch (intellErr) {
+        console.error('Failed to generate Intel assessment PDF:', intellErr);
+      }
+    }
+
+    const adminPayload = {
+      to: [{ email: process.env.ADMIN_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling Admin' }],
+      sender: { email: process.env.SENDER_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling Bookings' },
+      subject: `${isFree ? '[FREE] ' : ''}🔔 New Session Booking: ${plainText(toName)} (${plainText(sessionMode)})`,
+      htmlContent: adminHtml,
+      attachment: []
+    };
+
+    const safeName = (toName || 'Patient').replace(/[^a-zA-Z0-9]/g, '_');
+
+    // Append PDF attachments if successfully generated
+    if (attachmentBase64) {
+      adminPayload.attachment.push({
+        content: attachmentBase64,
+        name: `${safeName}_Intake_Form.pdf`
+      });
+    }
+
+    if (careerPdfBase64) {
+      adminPayload.attachment.push({
+        content: careerPdfBase64,
+        name: `${safeName}_Career_Guidance_Report.pdf`
+      });
+    }
+
+    if (clinicalPdfBase64) {
+      adminPayload.attachment.push({
+        content: clinicalPdfBase64,
+        name: `${safeName}_${String(clinicalResult?.title || 'Clinical').replace(/[^a-zA-Z0-9]/g, '_')}_Report.pdf`
+      });
+    }
+
+    if (intellPdfBase64) {
+      adminPayload.attachment.push({
+        content: intellPdfBase64,
+        name: `${safeName}_Intell_Assessment_Report.pdf`
+      });
+    }
+
+    if (adminPayload.attachment.length === 0) {
+      delete adminPayload.attachment;
+    }
+
+  return {
+    customer: {
+      to: [{ email: customerEmail, name: toName }],
+      sender: { email: process.env.SENDER_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling' },
+      subject: 'Thank You for Choosing Intel Counselling',
+      htmlContent: customerHtml,
+    },
+    admin: adminPayload,
+  };
+}
+
+export const sendBrevo = (payload) => fetch('https://api.brevo.com/v3/smtp/email', {
+  method: 'POST',
+  headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'api-key': process.env.BREVO_API_KEY || '' },
+  body: JSON.stringify(payload),
+});
+
+const inFlight = new Map(); // orderId -> delivery running in this process
+
+const readBooking = (order) => (order?.booking ? JSON.parse(decrypt(order.booking, order.booking_iv)) : null);
+
+async function saveBooking(orderId, data) {
+  const { encrypted, iv } = encrypt(JSON.stringify(data));
+  await setOrderBooking(orderId, encrypted, iv);
+}
+
+// Sends the emails for a paid order from the booking saved before payment.
+// Safe to call any number of times; never throws.
+export function deliverBooking(orderId) {
+  if (inFlight.has(orderId)) return inFlight.get(orderId);
+  const job = (async () => {
+    const booking = readBooking(await getOrder(orderId));
+    if (!booking) return null;
+    const out = { status: 200, body: null };
+    const res = {
+      setHeader() {},
+      status(code) { out.status = code; return this; },
+      json(body) { out.body = body; return this; },
+      end() {},
+    };
+    await send({ method: 'POST', body: booking, headers: {}, bookerId: booking._bookerId }, res);
+    if (out.status !== 200) console.error('Booking delivery failed, will retry:', orderId, out.body?.error);
+    return out;
+  })()
+    .catch((err) => { console.error('Booking delivery failed, will retry:', orderId, err); return null; })
+    .finally(() => inFlight.delete(orderId));
+  inFlight.set(orderId, job);
+  return job;
+}
+
+// Sends a paid booking that is stuck. An order left USED with no booking row was
+// cut off mid-send: hand it back first, but never while it is still being sent.
+export async function recoverBooking(orderId) {
+  if (!inFlight.has(orderId)) {
+    const order = await getOrder(orderId);
+    const rows = await getBookingsByOrder(orderId);
+    if (order?.status === 'USED' && order.booking && !rows.length && !inFlight.has(orderId)) await releaseOrder(orderId);
+  }
+  return deliverBooking(orderId);
+}
+
+// Catches payments that neither the browser nor the webhook reported.
+// ponytail: one Razorpay call per unpaid checkout of the last 7 days, every run;
+// narrow the window if abandoned checkouts ever number in the hundreds.
+async function settleMissedPayments() {
+  for (const order of await getUnconfirmedBookingOrders()) {
+    try {
+      const { items = [] } = await fetchOrderPayments(order.gateway_order_id);
+      const payment = items.find((p) => p.status === 'captured') || items.find((p) => p.status === 'authorized');
+      if (payment && await settleRazorpayPayment(order, payment)) await deliverBooking(order.order_id);
+    } catch (err) {
+      console.error('Could not check payment for', order.order_id, err.message);
+    }
+  }
+}
+
+// ponytail: single instance, retries forever, and an order left USED by a crash
+// mid-send is not retried (its data is kept). Add a job queue if that happens.
+export async function retryUnsentBookings() {
+  const yearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  await purgeOldBookingDetails(yearAgo);
+  await purgeOldOrderBookings(yearAgo);
+  await settleMissedPayments(); // before unpaid bookings are cleared, or a late payment loses its details
+  await purgeUnpaidBookings(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString());
+  for (const orderId of await getUnsentBookingOrderIds()) await deliverBooking(orderId);
+}
+
+export function scheduleBookingRetry() {
+  const tick = () => retryUnsentBookings().catch((err) => console.error('Booking retry failed:', err));
+  tick();
+  setInterval(tick, 5 * 60 * 1000).unref();
+}
+
 export default async function handler(req, res) {
+  // The browser asking for an order the server is already sending, or has sent,
+  // gets that result instead of a second send or a false error.
+  for (const key of ['_bookerId', '_customerSent', '_adminSent', '_meetLink']) delete req.body?.[key];
+  const { orderId, isFree } = req.body || {};
+  if (req.method === 'POST' && isFree !== true && typeof orderId === 'string') {
+    try {
+      const running = await inFlight.get(orderId);
+      if (running) return res.status(running.status).json(running.body);
+      const order = await getOrder(orderId);
+      // What was saved (and its slot checked) before payment wins over this request
+      if (order?.status === 'PAID' && order.booking) {
+        const out = await deliverBooking(orderId);
+        if (out) return res.status(out.status).json(out.body);
+      }
+      const [done] = order?.status === 'USED' ? await getBookingsByOrder(orderId) : [];
+      if (done) return res.status(200).json({ success: true, meetLink: done.meet_link, message: 'Confirmation emails already sent.' });
+    } catch (error) {
+      console.error('Error checking booking state:', error);
+    }
+  }
+  return send(req, res);
+}
+
+async function send(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
   res.setHeader(
@@ -287,6 +578,7 @@ export default async function handler(req, res) {
     // bookings must reference a career assessment result whose paid order was for
     // the package that includes a free session.
     let orderToConsume = null;
+    let saved = null; // the order's stored booking and how far a previous attempt got
     if (isFree === true) {
       const freeError = { error: 'Free session not available for this booking' };
       if (typeof freeResultId !== 'string' || !freeResultId) {
@@ -315,6 +607,7 @@ export default async function handler(req, res) {
         return res.status(402).json({ error: 'Payment not verified for this booking' });
       }
       orderToConsume = orderId;
+      saved = readBooking(order);
     }
 
     const details = fullDetails || {};
@@ -327,7 +620,20 @@ export default async function handler(req, res) {
     // Claim the order atomically BEFORE sending: two concurrent requests with
     // the same payment can no longer both pass the PAID check and both book.
     // If sending fails below, the finally block releases it for a retry.
-    if (!(await markOrderUsed(orderToConsume))) {
+    // A free session takes its slot here; a paid one took it when payment started.
+    const claim = await (isFree === true
+      ? withSlotLock(async () => {
+          const holder = holderId(customerEmail);
+          if (!(await openSlots(appointmentDate, Date.now(), holder)).includes(appointmentTime)) return 'taken';
+          if (!(await markOrderUsed(orderToConsume))) return 'used';
+          await setOrderSlot(orderToConsume, appointmentDate, appointmentTime, holder, null);
+          return 'ok';
+        })
+      : markOrderUsed(orderToConsume).then((ok) => (ok ? 'ok' : 'used')));
+    if (claim === 'taken') {
+      return res.status(409).json({ error: 'That time has just been taken. Please choose another.', code: 'SLOT_TAKEN' });
+    }
+    if (claim !== 'ok') {
       return res.status(402).json({ error: 'Payment not verified for this booking' });
     }
     let sent = false;
@@ -336,208 +642,40 @@ export default async function handler(req, res) {
       const isOnline = sessionMode && sessionMode.toLowerCase().includes('online');
       // Meet link is created here, after payment is verified — a client-supplied
       // link would be an untrusted URL placed into an email from the clinic.
-      const meetLink = isOnline
+      const meetLink = saved?._meetLink || (isOnline
         ? await createMeetLink({
             summary: `Intel Counselling Session — ${plainText(toName)}`,
             description: plainText(serviceName || 'Consultation'),
             date: appointmentDate,
             time: appointmentTime,
           })
-        : null;
-      const meetBlock = meetLink
-        ? panel(`<strong>Your Google Meet link</strong><br/><a href="${escapeHtml(meetLink)}" style="color:#1C3F39;">${escapeHtml(meetLink)}</a>`, 'sky')
-        : '';
-      const sessionBadge = isOnline ? '🌐 Online (Virtual)' : '🏢 In-Person';
-      const rescheduleText = rescheduleInfo || 'To reschedule, please reply to this email at least 24 hours in advance.';
-
-      // ── Customer HTML (Simplified Thank You) ──────────────────────────────────
-      const customerHtml = emailLayout({
-        title: 'Thank you for choosing Intel Counselling',
-        preheader: 'We have received your booking and payment.',
-        eyebrow: 'Booking received',
-        heading: `Thank you, ${escapeHtml(toName)}`,
-        body:
-          para('We have received your booking request and payment. Thank you for choosing <strong>Intel Counselling</strong> as your partner in healing.') +
-          panel(
-            '<strong>What happens next</strong><br/>Our team is reviewing your intake details now and will contact you shortly to confirm your session and share anything you need.',
-            'sage'
-          ) +
-          h3('Your session') +
-          facts([
-            ['Date', escapeHtml(appointmentDate)],
-            ['Time', escapeHtml(appointmentTime)],
-            ['Format', isOnline ? 'Online (Google Meet)' : 'In person'],
-            ['Service', escapeHtml(serviceName || '')],
-          ]) +
-          meetBlock +
-          para(escapeHtml(rescheduleText), 'font-size:14px;color:#8a847a;'),
-      });
-
-      // ── Admin HTML (Focus on Logistics & Intake) ───────────────────────────────
-      const adminHtml = emailLayout({
-        title: 'New booking',
-        preheader: `${plainText(toName)} booked ${plainText(appointmentDate)} at ${plainText(appointmentTime)}`,
-        eyebrow: 'New session booking',
-        heading: `Patient: ${escapeHtml(toName)}`,
-        audience: 'team',
-        body:
-          facts([
-            ['When', `<strong>${escapeHtml(appointmentDate)} at ${escapeHtml(appointmentTime)}</strong>`],
-            ['Mode', sessionBadge],
-            ['Meet link', meetLink ? `<a href="${escapeHtml(meetLink)}" style="color:#1C3F39;">${escapeHtml(meetLink)}</a>` : ''],
-            ['Concerns', escapeHtml(details.mainConcerns?.join(', ')) || 'General'],
-          ]) +
-          panel('<strong>Action required</strong><br/>A complete intake PDF with all questionnaire answers is attached. Please review it before the session.', 'peach'),
-      });
-
-      const headers = {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'api-key': apiKey
-      };
-
+        : null);
+      if (saved && meetLink && !saved._meetLink) {
+        saved._meetLink = meetLink;
+        await saveBooking(orderToConsume, saved); // a retry reuses the same link
+      }
       // 1. Send to Customer
-      const customerRes = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          to: [{ email: customerEmail, name: toName }],
-          sender: { email: process.env.SENDER_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling' },
-          subject: `Thank You for Choosing Intel Counselling`,
-          htmlContent: customerHtml
-        })
-      });
+      const bookerId = req.body?.shareIntellReport === true ? req.bookerId || await authenticateRequest(req) : null;
+      const emails = await buildBookingEmails(req.body, meetLink, { isFree: isFree === true, bookerId });
+      const customerRes = saved?._customerSent ? { ok: true } : await sendBrevo(emails.customer);
 
-      if (!customerRes.ok) {
+      // A refused address (400) will never work: still tell the owner and keep the booking
+      const clientEmailFailed = !customerRes.ok && customerRes.status === 400;
+      if (!customerRes.ok && !clientEmailFailed) {
         const err = await customerRes.json().catch(() => ({}));
         console.error('Failed to send customer email:', err);
         // We don't abort immediately so admin could still potentially get an email, but typically it returns
         return res.status(500).json({ error: 'Failed to send customer confirmation email' });
       }
 
-      // Generate PDF Base64
-      let attachmentBase64 = null;
-      try {
-        if (fullDetails) {
-          console.log('Generating intake PDF...');
-          attachmentBase64 = await createPdfBufferBase64(fullDetails);
-          console.log('Intake PDF generated. Length:', attachmentBase64.length);
-        }
-      } catch (pdfErr) {
-        console.error('Failed to generate PDF:', pdfErr);
-      }
-
-      // Generate Career Assessment PDF if shared
-      let careerPdfBase64 = null;
-      if (shareAssessmentResult && careerResult) {
-        try {
-          const appointmentObj = {
-            sessionMode: sessionMode,
-            date: appointmentDate,
-            time: appointmentTime
-          };
-          const registrationObj = {
-            name: toName,
-            email: customerEmail,
-            phone: details.phone || '',
-            age: details.age || '',
-            gender: details.gender || ''
-          };
-          careerPdfBase64 = await createCareerPdfBufferBase64(registrationObj, appointmentObj, careerResult);
-        } catch (careerPdfErr) {
-          console.error('Failed to generate career assessment PDF:', careerPdfErr);
-        }
-      }
-
-      // Generate Clinical Assessment PDF if shared
-      let clinicalPdfBase64 = null;
-      if (shareAssessmentResult && clinicalResult) {
-        try {
-          const appointmentObj = {
-            sessionMode: sessionMode,
-            date: appointmentDate,
-            time: appointmentTime
-          };
-          const registrationObj = {
-            name: toName,
-            email: customerEmail,
-            phone: details.phone || '',
-            age: details.age || '',
-            gender: details.gender || ''
-          };
-          clinicalPdfBase64 = await createClinicalPdfBufferBase64(registrationObj, appointmentObj, clinicalResult);
-        } catch (clinicalPdfErr) {
-          console.error('Failed to generate clinical assessment PDF:', clinicalPdfErr);
-        }
-      }
-
-      // Intel Student Assessments: a signed-in buyer who shares their results gets
-      // the full report (all tests, profile, answers) attached for the counsellor.
-      let intellPdfBase64 = null;
-      if (req.body?.shareIntellReport === true) {
-        try {
-          const bookerId = await authenticateRequest(req);
-          const access = bookerId ? await intellAccess(bookerId) : { a: false };
-          if (access.a) {
-            const intellResults = (await loadIntellResults(bookerId)).filter((r) => access.b || /^intell_/.test(r.testId));
-            if (intellResults.length) {
-              intellPdfBase64 = (await reportBuffer(await getAccountById(bookerId), intellResults, access.b)).toString('base64');
-            }
-          }
-        } catch (intellErr) {
-          console.error('Failed to generate Intel assessment PDF:', intellErr);
-        }
-      }
-
-      const adminPayload = {
-        to: [{ email: process.env.ADMIN_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling Admin' }],
-        sender: { email: process.env.SENDER_EMAIL || 'intelcounselling@gmail.com', name: 'Intel Counselling Bookings' },
-        subject: `${isFree === true ? '[FREE] ' : ''}🔔 New Session Booking: ${plainText(toName)} (${plainText(sessionMode)})`,
-        htmlContent: adminHtml,
-        attachment: []
-      };
-
-      const safeName = (toName || 'Patient').replace(/[^a-zA-Z0-9]/g, '_');
-
-      // Append PDF attachments if successfully generated
-      if (attachmentBase64) {
-        adminPayload.attachment.push({
-          content: attachmentBase64,
-          name: `${safeName}_Intake_Form.pdf`
-        });
-      }
-
-      if (careerPdfBase64) {
-        adminPayload.attachment.push({
-          content: careerPdfBase64,
-          name: `${safeName}_Career_Guidance_Report.pdf`
-        });
-      }
-
-      if (clinicalPdfBase64) {
-        adminPayload.attachment.push({
-          content: clinicalPdfBase64,
-          name: `${safeName}_${String(clinicalResult?.title || 'Clinical').replace(/[^a-zA-Z0-9]/g, '_')}_Report.pdf`
-        });
-      }
-
-      if (intellPdfBase64) {
-        adminPayload.attachment.push({
-          content: intellPdfBase64,
-          name: `${safeName}_Intell_Assessment_Report.pdf`
-        });
-      }
-
-      if (adminPayload.attachment.length === 0) {
-        delete adminPayload.attachment;
+      if (saved && !clientEmailFailed && !saved._customerSent) {
+        saved._customerSent = true;
+        await saveBooking(orderToConsume, saved);
       }
 
       // 2. Send to Admin
-      const adminRes = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(adminPayload)
-      });
+      if (clientEmailFailed) emails.admin.subject = `CLIENT EMAIL FAILED, contact them: ${emails.admin.subject}`;
+      const adminRes = saved?._adminSent ? { ok: true } : await sendBrevo(emails.admin);
 
       if (!adminRes.ok) {
         const err = await adminRes.json().catch(() => ({}));
@@ -545,8 +683,18 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to send admin notification email' });
       }
 
+      if (saved && !saved._adminSent) {
+        saved._adminSent = true;
+        await saveBooking(orderToConsume, saved);
+      }
+
+      // Kept (encrypted) so the admin site can show and resend it; see retryUnsentBookings for deletion
+      const { _customerSent, _meetLink, ...keptFields } = req.body; // _bookerId stays, to re-attach reports
+      const kept = encrypt(JSON.stringify(keptFields));
+
       // Durable record of the booking (the emails alone are not one). A DB
       // failure here must not undo a booking the customer already got emails for.
+      let recorded = true;
       await createBooking({
         id: crypto.randomUUID(),
         orderId: orderToConsume,
@@ -558,13 +706,17 @@ export default async function handler(req, res) {
         time: String(appointmentTime || '').slice(0, 20),
         meetLink,
         isFree: isFree === true,
-      }).catch((err) => console.error('Failed to record booking', orderToConsume, err));
+        details: kept.encrypted,
+        detailsIv: kept.iv,
+      }).catch((err) => { recorded = false; console.error('Failed to record booking', orderToConsume, err); });
 
       sent = true;
+      if (saved && recorded) await setOrderBooking(orderToConsume, null, null).catch((err) => console.error('Failed to clear booking', orderToConsume, err));
       res.status(200).json({ success: true, meetLink, message: 'Confirmation emails sent successfully.' });
     } finally {
       if (!sent) {
         await releaseOrder(orderToConsume).catch((err) => console.error('Failed to release order', orderToConsume, err));
+        if (isFree === true) await setOrderSlot(orderToConsume, null, null, null, null).catch((err) => console.error('Failed to free slot', orderToConsume, err));
       }
     }
   } catch (error) {

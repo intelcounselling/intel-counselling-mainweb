@@ -25,6 +25,7 @@ const db = await import('../src/db.js');
 const { scoreCareerAnswers } = await import('../src/careerScoring.js');
 const { signInWithGoogleIdentity } = await import('../src/api/google-login.js');
 const { decrypt } = await import('../src/encryption.js');
+const { retryUnsentBookings, deliverBooking } = await import('../src/api/send-booking-email.js');
 const { hashOtp, OTP_PURPOSE } = await import('../src/otp.js');
 
 let server;
@@ -305,7 +306,7 @@ test('razorpay checkout: server-priced order, signature + payment check before P
     'GET /payments/pay_ok': () => ({ id: 'pay_ok', order_id: 'order_T1', amount: 160000, currency: 'INR', status: 'captured' }),
   });
   try {
-    const created = await post('/create-payment-order', { serviceId: 'session_online', serviceName: 'Session', customerEmail: EMAIL });
+    const created = await post('/create-payment-order', { serviceId: 'session_online', serviceName: 'Session', customerEmail: EMAIL, booking: intake(EMAIL) });
     assert.equal(created.status, 200);
     const order = await created.json();
     assert.match(order.orderId, /^ORDER_[a-f0-9]+$/);
@@ -333,6 +334,7 @@ test('razorpay checkout: server-priced order, signature + payment check before P
     assert.equal((await db.getOrder(order.orderId)).status, 'PAID');
     // Status-only poll reports it too
     assert.equal((await (await post('/verify-payment', { orderId: order.orderId })).json()).paid, true);
+    await db.setOrderBooking(order.orderId, null, null); // keep it out of later retry runs
   } finally {
     rzp.restore();
   }
@@ -388,6 +390,246 @@ test('paid booking records a booking row', async () => {
     globalThis.fetch = realFetch;
     delete process.env.BREVO_API_KEY;
   }
+});
+
+// Brevo is stubbed; `mails` records who each email went to.
+function mockBrevo(failFor = () => false) {
+  const realFetch = globalThis.fetch;
+  const mails = [];
+  globalThis.fetch = (url, opts) => {
+    if (!String(url).includes('api.brevo.com')) return realFetch(url, opts);
+    const to = JSON.parse(opts.body).to[0].email;
+    const status = failFor(to) ? 500 : 201;
+    if (status === 201) mails.push(to);
+    return Promise.resolve(new Response('{}', { status, headers: { 'Content-Type': 'application/json' } }));
+  };
+  process.env.BREVO_API_KEY = 'test';
+  return { mails, restore: () => { globalThis.fetch = realFetch; delete process.env.BREVO_API_KEY; } };
+}
+
+let day = Date.parse('2031-01-01T00:00:00Z');
+function nextDay() {
+  day += 86400000;
+  return new Date(day).toISOString().slice(0, 10);
+}
+
+const intake = (email) => ({
+  toName: 'Stored Person', customerEmail: email, sessionMode: 'In-Person',
+  appointmentDate: nextDay(), appointmentTime: '10:30 AM', fullDetails: { name: 'Stored Person' },
+});
+
+async function orderWithBooking(gatewayId) {
+  const rzp = mockRazorpay({ 'POST /orders': () => ({ id: gatewayId, amount: 160000, currency: 'INR' }) });
+  try {
+    const res = await post('/create-payment-order', { serviceId: 'session_online', booking: intake('payer@example.com') });
+    assert.equal(res.status, 200);
+    return (await res.json()).orderId;
+  } finally {
+    rzp.restore();
+  }
+}
+
+const webhookPaid = (gatewayId) => {
+  const body = JSON.stringify({
+    event: 'payment.captured',
+    payload: { payment: { entity: { id: 'pay_' + gatewayId, order_id: gatewayId, amount: 160000, currency: 'INR', status: 'captured' } } },
+  });
+  const sig = crypto.createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+  return fetch(`${base}/api/razorpay-webhook`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': sig }, body,
+  });
+};
+
+const until = async (check) => {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.fail('condition never became true');
+};
+
+test('a webhook alone sends both booking emails from the details saved before payment', async () => {
+  const orderId = await orderWithBooking('order_B1');
+  const saved = await db.getOrder(orderId);
+  assert.ok(saved.booking && !saved.booking.includes('payer@example.com'), 'booking is stored encrypted');
+
+  const brevo = mockBrevo();
+  try {
+    assert.equal((await webhookPaid('order_B1')).status, 200);
+    await until(async () => (await db.getBookingsByOrder(orderId)).length === 1);
+    assert.deepEqual(brevo.mails, ['payer@example.com', 'intelcounselling@gmail.com']);
+    assert.equal((await db.getOrder(orderId)).booking, null, 'intake is cleared once sent');
+
+    // The browser asking afterwards gets success without a second send
+    const again = await post('/send-booking-email', { ...intake('payer@example.com'), orderId });
+    assert.equal(again.status, 200);
+    assert.equal(brevo.mails.length, 2);
+  } finally {
+    brevo.restore();
+  }
+});
+
+test('a failed send keeps the booking; the retry does not email the customer twice', async () => {
+  const orderId = await orderWithBooking('order_B2');
+  let adminDown = true;
+  const brevo = mockBrevo((to) => adminDown && to === 'intelcounselling@gmail.com');
+  try {
+    await webhookPaid('order_B2');
+    await until(async () => brevo.mails.length === 1 && (await db.getOrder(orderId)).status === 'PAID');
+    assert.ok((await db.getOrder(orderId)).booking);
+
+    adminDown = false;
+    await retryUnsentBookings();
+    assert.deepEqual(brevo.mails, ['payer@example.com', 'intelcounselling@gmail.com']);
+    assert.equal((await db.getOrder(orderId)).status, 'USED');
+  } finally {
+    brevo.restore();
+  }
+});
+
+test('intake of a checkout that was never paid is cleared after a week', async () => {
+  const orderId = await orderWithBooking('order_B3');
+  const rzp = mockRazorpay({ 'GET /orders/order_B3/payments': () => ({ items: [{ id: 'pay_b3', order_id: 'order_B3', amount: 160000, currency: 'INR', status: 'failed' }] }) });
+  try { await retryUnsentBookings(); } finally { rzp.restore(); }
+  assert.ok((await db.getOrder(orderId)).booking, 'a recent unpaid booking is kept');
+  await db.purgeUnpaidBookings(new Date(Date.now() + 86400000).toISOString());
+  assert.equal((await db.getOrder(orderId)).booking, null);
+});
+
+test('a payment neither the browser nor the webhook reported is found and emailed', async () => {
+  const orderId = await orderWithBooking('order_B4');
+  const rzp = mockRazorpay({
+    'GET /orders/order_B3/payments': () => ({ items: [] }),
+    'GET /orders/order_B4/payments': () => ({ items: [{ id: 'pay_b4', order_id: 'order_B4', amount: 160000, currency: 'INR', status: 'captured' }] }),
+  });
+  const brevo = mockBrevo();
+  try {
+    await retryUnsentBookings();
+    assert.deepEqual(brevo.mails, ['payer@example.com', 'intelcounselling@gmail.com']);
+    assert.equal((await db.getOrder(orderId)).status, 'USED');
+  } finally {
+    brevo.restore();
+    rzp.restore();
+  }
+});
+
+const slot = (email, date, time = '01:00 PM') => ({ ...intake(email), appointmentDate: date, appointmentTime: time });
+const startPayment = (booking) => post('/create-payment-order', { serviceId: 'session_online', booking });
+let rzpSeq = 0;
+const mockOrders = () => mockRazorpay({ 'POST /orders': () => ({ id: `order_S${++rzpSeq}`, amount: 160000, currency: 'INR' }) });
+
+test('two payments for one slot: one is refused before any Razorpay order', async () => {
+  const rzp = mockOrders();
+  try {
+    const date = nextDay();
+    const res = await Promise.all([startPayment(slot('one@example.com', date)), startPayment(slot('two@example.com', date))]);
+    assert.deepEqual(res.map((r) => r.status).sort(), [200, 409]);
+    assert.equal((await res.find((r) => r.status === 409).json()).code, 'SLOT_TAKEN');
+    assert.equal(rzp.calls.length, 1);
+  } finally {
+    rzp.restore();
+  }
+});
+
+test('the same email can retry its held slot', async () => {
+  const rzp = mockOrders();
+  try {
+    const booking = slot('retry@example.com', nextDay());
+    assert.equal((await startPayment(booking)).status, 200);
+    assert.equal((await startPayment(booking)).status, 200);
+  } finally {
+    rzp.restore();
+  }
+});
+
+test('a session order without booking details, or for a past date, is refused', async () => {
+  const rzp = mockOrders();
+  try {
+    assert.equal((await post('/create-payment-order', { serviceId: 'session_online' })).status, 400);
+    assert.equal((await startPayment(slot('past@example.com', '2020-01-01'))).status, 409);
+    assert.equal(rzp.calls.length, 0);
+  } finally {
+    rzp.restore();
+  }
+});
+
+test('the booking saved before payment wins over a later request body', async () => {
+  const rzp = mockOrders();
+  const brevo = mockBrevo();
+  try {
+    const booking = slot('wins@example.com', nextDay());
+    const { orderId } = await (await startPayment(booking)).json();
+    await db.markOrderPaid(orderId);
+    const res = await post('/send-booking-email', { ...booking, appointmentDate: nextDay(), orderId });
+    assert.equal(res.status, 200);
+    assert.equal((await db.getBookingsByOrder(orderId))[0].appointment_date, booking.appointmentDate);
+  } finally {
+    brevo.restore();
+    rzp.restore();
+  }
+});
+
+test('a free booking on a taken slot is refused and the free session is not used up', async () => {
+  const date = nextDay();
+  await db.createBooking({ id: crypto.randomUUID(), orderId: 'taken', name: 'T', email: 't@example.com', date, time: '01:00 PM' });
+  const orderId = 'ORDER_' + crypto.randomBytes(8).toString('hex');
+  await db.createOrder(orderId, 'career_assessment_plus', 4999);
+  await db.markOrderPaid(orderId);
+  const resultId = crypto.randomUUID();
+  await db.insertResult(resultId, 'x', 'x', null, 'career');
+  await db.linkOrderToResult(orderId, resultId);
+
+  const brevo = mockBrevo();
+  try {
+    const body = { ...slot('free@example.com', date), isFree: true, freeResultId: resultId };
+    assert.equal((await post('/send-booking-email', body)).status, 409);
+    assert.equal((await db.getOrder(orderId)).status, 'PAID');
+    assert.equal(brevo.mails.length, 0);
+    assert.equal((await post('/send-booking-email', { ...body, appointmentTime: '02:30 PM' })).status, 200);
+  } finally {
+    brevo.restore();
+  }
+});
+
+async function sentBooking(email, date = nextDay()) {
+  const rzp = mockOrders();
+  const brevo = mockBrevo();
+  try {
+    const booking = slot(email, date);
+    const { orderId } = await (await startPayment(booking)).json();
+    await db.markOrderPaid(orderId);
+    assert.equal((await deliverBooking(orderId)).status, 200); // the route is rate limited
+    return (await db.getBookingsByOrder(orderId))[0];
+  } finally {
+    brevo.restore();
+    rzp.restore();
+  }
+}
+
+test('a sent booking keeps its intake encrypted', async () => {
+  const row = await sentBooking('kept@example.com');
+  assert.ok(row.details && !row.details.includes('kept@example.com'));
+  const details = JSON.parse(decrypt(row.details, row.details_iv));
+  assert.deepEqual(details.fullDetails, { name: 'Stored Person' });
+  assert.ok(!Object.keys(details).some((k) => k.startsWith('_')));
+});
+
+test('intake older than a year is deleted; name, date and order stay', async () => {
+  const row = await sentBooking('old@example.com');
+  await db.purgeOldBookingDetails(row.appointment_date); // same day is not yet old
+  assert.ok((await db.getBooking(row.id)).details);
+  await db.purgeOldBookingDetails('2999-01-01');
+  const after = await db.getBooking(row.id);
+  assert.equal(after.details, null);
+  assert.equal(after.name, 'Stored Person');
+  assert.equal(after.appointment_date, row.appointment_date);
+  assert.ok(after.order_id);
+});
+
+test('deleting an account clears that person\'s intake', async () => {
+  const row = await sentBooking('gone@example.com');
+  await db.eraseUser('no-such-user', 'gone@example.com');
+  assert.equal((await db.getBooking(row.id)).details, null);
 });
 
 test('verify-payment validates order id format', async () => {

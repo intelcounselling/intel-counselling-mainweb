@@ -329,6 +329,12 @@ model CareerOrder {
   resultId  String?   @map("result_id") @db.Text
   userId    String?   @map("user_id") @db.Text // buyer, for account-level purchases (Intel assessments)
   gatewayOrderId String? @map("gateway_order_id") @db.Text // Razorpay order id (order_…)
+  booking   String?   @db.Text // encrypted session booking, cleared once emailed
+  bookingIv String?   @map("booking_iv") @db.Text
+  slotDate  String?   @map("slot_date") @db.Text
+  slotTime  String?   @map("slot_time") @db.Text
+  slotHolder String?  @map("slot_holder") @db.Text
+  slotHeldUntil BigInt? @map("slot_held_until")
   createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime? @map("updated_at") @db.Timestamptz(6)
 
@@ -349,6 +355,13 @@ model CareerConsent {
   @@map("consents")
 }
 
+model CareerSetting {
+  key   String @id @db.Text
+  value String @db.Text
+
+  @@map("settings")
+}
+
 model CareerBooking {
   id              String    @id @db.Text
   orderId         String?   @map("order_id") @db.Text
@@ -360,6 +373,8 @@ model CareerBooking {
   appointmentTime String?   @map("appointment_time") @db.Text
   meetLink        String?   @map("meet_link") @db.Text
   isFree          Int?      @default(0) @map("is_free")
+  details         String?   @db.Text // encrypted intake, deleted a year after the session
+  detailsIv       String?   @map("details_iv") @db.Text
   createdAt       DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("bookings")

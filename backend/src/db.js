@@ -123,6 +123,16 @@ async function initPg() {
   // Payment gateway (Razorpay) order id — also declared in prisma/schema.prisma
   await pgPool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_order_id TEXT');
   await pgPool.query('CREATE INDEX IF NOT EXISTS idx_orders_gateway ON orders(gateway_order_id)');
+  // Encrypted session booking, held from before payment until its emails are sent — keep in sync with prisma/schema.prisma
+  await pgPool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS booking TEXT');
+  await pgPool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS booking_iv TEXT');
+  await pgPool.query('ALTER TABLE bookings ADD COLUMN IF NOT EXISTS details TEXT');
+  await pgPool.query('ALTER TABLE bookings ADD COLUMN IF NOT EXISTS details_iv TEXT');
+  // Bookable slots — keep in sync with prisma/schema.prisma
+  await pgPool.query('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const col of ['slot_date TEXT', 'slot_time TEXT', 'slot_holder TEXT', 'slot_held_until BIGINT']) {
+    await pgPool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${col}`);
+  }
   await pgPool.query('CREATE INDEX IF NOT EXISTS idx_results_user ON assessment_results(user_id)');
   await pgPool.query('CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at)');
   console.log('Connected to PostgreSQL database (persistent — survives redeploys)');
@@ -221,6 +231,15 @@ async function initSqlite() {
   await runSqlite('CREATE TABLE IF NOT EXISTS consents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, meta TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)');
   await runSqlite('CREATE INDEX IF NOT EXISTS idx_consents_user ON consents(user_id)');
   await addColumn('orders', 'gateway_order_id', 'TEXT');
+  await addColumn('orders', 'booking', 'TEXT');
+  await addColumn('orders', 'booking_iv', 'TEXT');
+  await runSqlite('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await addColumn('orders', 'slot_date', 'TEXT');
+  await addColumn('bookings', 'details', 'TEXT');
+  await addColumn('bookings', 'details_iv', 'TEXT');
+  await addColumn('orders', 'slot_time', 'TEXT');
+  await addColumn('orders', 'slot_holder', 'TEXT');
+  await addColumn('orders', 'slot_held_until', 'INTEGER');
   await runSqlite('CREATE INDEX IF NOT EXISTS idx_orders_gateway ON orders(gateway_order_id)');
 }
 
@@ -369,6 +388,9 @@ export async function getUserResultsByTests(userId, testIds) {
   );
 }
 
+// Who holds a slot, without storing the address
+export const holderId = (email) => crypto.createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex');
+
 // ── Data-subject rights (DPDP Act): export and erasure ──
 
 export async function exportUserData(userId, email) {
@@ -385,9 +407,10 @@ export async function exportUserData(userId, email) {
 // from the person); booking rows lose name/email; the consent log is kept as proof of
 // consent, keyed only by the now-deleted account id.
 export async function eraseUser(userId, email) {
+  await run('UPDATE orders SET booking = NULL, booking_iv = NULL, slot_holder = NULL WHERE slot_holder = ?', [holderId(email)]);
   await run('DELETE FROM assessment_results WHERE user_id = ?', [userId]);
   await run('UPDATE orders SET user_id = NULL WHERE user_id = ?', [userId]);
-  await run("UPDATE bookings SET name = 'Deleted user', email = 'deleted' WHERE email = ?", [email]);
+  await run("UPDATE bookings SET name = 'Deleted user', email = 'deleted', details = NULL, details_iv = NULL WHERE LOWER(email) = LOWER(?)", [email]);
   await run('DELETE FROM users WHERE id = ?', [userId]);
 }
 
@@ -552,6 +575,31 @@ export async function releaseOrder(orderId) {
   return changes > 0;
 }
 
+// Session booking saved before payment (encrypted); null clears it once sent.
+export async function setOrderBooking(orderId, booking, iv) {
+  await run('UPDATE orders SET booking = ?, booking_iv = ? WHERE order_id = ?', [booking, iv, orderId]);
+}
+
+export async function getUnsentBookingOrderIds() {
+  const rows = await all("SELECT order_id FROM orders WHERE status = 'PAID' AND booking IS NOT NULL");
+  return rows.map((r) => r.order_id);
+}
+
+// Checkouts still unconfirmed: the gateway may know they were paid
+export async function getUnconfirmedBookingOrders() {
+  return all("SELECT * FROM orders WHERE status = 'CREATED' AND booking IS NOT NULL AND gateway_order_id IS NOT NULL");
+}
+
+// Intake still waiting on an order, a year after its session
+export async function purgeOldOrderBookings(cutoffDate) {
+  return run('UPDATE orders SET booking = NULL, booking_iv = NULL WHERE booking IS NOT NULL AND slot_date < ?', [cutoffDate]);
+}
+
+// Intake of checkouts that were never paid must not linger
+export async function purgeUnpaidBookings(cutoffIso) {
+  return run("UPDATE orders SET booking = NULL, booking_iv = NULL WHERE status = 'CREATED' AND booking IS NOT NULL AND created_at < ?", [cutoffIso]);
+}
+
 export async function linkOrderToResult(orderId, resultId) {
   // Single-use: only claim an order not already linked to another result
   const claimed = await run(
@@ -589,14 +637,65 @@ export async function markResultEmailed(resultId) {
   return changes > 0;
 }
 
+// --- Slots and settings --------------------------------------------------------
+
+export async function setOrderSlot(orderId, date, time, holder, heldUntil) {
+  await run('UPDATE orders SET slot_date = ?, slot_time = ?, slot_holder = ?, slot_held_until = ? WHERE order_id = ?', [date, time, holder, heldUntil, orderId]);
+}
+
+// Booked, paid for, or held by someone else who is paying right now
+export async function getTakenTimes(date, now, holder) {
+  const rows = await all(
+    `SELECT appointment_time AS t FROM bookings WHERE appointment_date = ?
+     UNION SELECT slot_time AS t FROM orders WHERE slot_date = ?
+       AND (status IN ('PAID', 'USED') OR (status = 'CREATED' AND slot_held_until > ? AND COALESCE(slot_holder, '') <> ?))`,
+    [date, date, now, holder || '-']
+  );
+  return rows.map((r) => r.t);
+}
+
+export async function getSetting(key) {
+  return (await get('SELECT value FROM settings WHERE key = ?', [key]))?.value ?? null;
+}
+
+export async function setSetting(key, value) {
+  await run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', [key, value]);
+}
+
 // --- Bookings (durable record — the confirmation emails alone are not one) ---
 
 export async function createBooking(b) {
   await run(
-    'INSERT INTO bookings (id, order_id, name, email, service_name, session_mode, appointment_date, appointment_time, meet_link, is_free) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [b.id, b.orderId, b.name, b.email, b.serviceName, b.sessionMode, b.date, b.time, b.meetLink, b.isFree ? 1 : 0]
+    'INSERT INTO bookings (id, order_id, name, email, service_name, session_mode, appointment_date, appointment_time, meet_link, is_free, details, details_iv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [b.id, b.orderId, b.name, b.email, b.serviceName, b.sessionMode, b.date, b.time, b.meetLink, b.isFree ? 1 : 0, b.details ?? null, b.detailsIv ?? null]
   );
   return b.id;
+}
+
+export async function listBookings() {
+  return all('SELECT id, order_id, name, email, session_mode, appointment_date, appointment_time, is_free FROM bookings ORDER BY appointment_date DESC, appointment_time');
+}
+
+export async function getBooking(id) {
+  return get('SELECT * FROM bookings WHERE id = ?', [id]);
+}
+
+// Intake of sessions before cutoffDate ('YYYY-MM-DD') is deleted; the rest of the record stays
+export async function purgeOldBookingDetails(cutoffDate) {
+  return run('UPDATE bookings SET details = NULL, details_iv = NULL WHERE details IS NOT NULL AND appointment_date < ?', [cutoffDate]);
+}
+
+export async function listSessionOrdersWithoutEmails() {
+  return all(
+    `SELECT order_id, amount, created_at, booking, booking_iv FROM orders o WHERE service_id LIKE 'session%'
+       AND (status = 'PAID' OR (status = 'USED' AND booking IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.order_id = o.order_id)))
+     ORDER BY created_at DESC`
+  );
+}
+
+export async function listOrders() {
+  return all('SELECT order_id, service_id, amount, status, created_at FROM orders ORDER BY created_at DESC, order_id LIMIT 500');
 }
 
 export async function getBookingsByOrder(orderId) {

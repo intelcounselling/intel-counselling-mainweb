@@ -25,6 +25,8 @@ import { startHandler as guardianStartHandler, verifyHandler as guardianVerifyHa
 import verifyOtpHandler from '../api/verify-otp.js';
 import { testsHandler as intellTestsHandler, statusHandler as intellStatusHandler, reportHandler as intellReportHandler } from '../api/intell.js';
 import { countUsers } from '../db.js';
+import { openSlots, isDate } from '../availability.js';
+import { createAdminRouter } from './admin.js';
 import { isDemoMode, getPrices } from '../pricing.js';
 
 const router = express.Router();
@@ -85,6 +87,11 @@ router.get('/db-status', async (req, res) => {
     authSecretSet: !!process.env.AUTH_TOKEN_SECRET,
   });
 });
+router.get('/availability', async (req, res) => {
+  if (!isDate(req.query.date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  res.set('Cache-Control', 'no-store').json({ times: await openSlots(req.query.date) });
+});
+router.use('/admin', createAdminRouter());
 router.post('/register', authLimiter, registerHandler);
 router.post('/login', authLimiter, loginHandler);
 router.post('/google-login', authLimiter, googleLoginHandler);

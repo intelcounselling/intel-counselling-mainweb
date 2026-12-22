@@ -99,6 +99,7 @@ export const PrivacyPage: React.FC = () => (
     <ul>
       <li>Free screenings taken without an account are deleted after 30 days.</li>
       <li>Accounts with no activity for 3 years are deleted, after we email you a 30-day warning.</li>
+      <li>If you book a session, we keep your intake answers and any report you choose to share, encrypted, for 12 months after the session, then delete them. If you start a booking but don't pay, they are deleted after 7 days.</li>
       <li>Payment records are kept as long as tax law requires, with your name removed if you delete your account.</li>
     </ul>
     <h2>Your rights</h2>

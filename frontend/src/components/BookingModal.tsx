@@ -13,10 +13,6 @@ import { payWithRazorpay, PaymentCancelledError } from '../utils/payments';
 
 const ALL_QUESTIONS = [...MI_QUESTIONS, ...INTEREST_QUESTIONS, ...PERSONALITY_QUESTIONS];
 
-const getAvailableSlots = (date: string) => [
-  '09:00 AM', '10:30 AM', '01:00 PM', '02:30 PM', '04:00 PM'
-];
-
 interface BookingModalProps {
   onClose: () => void;
 }
@@ -96,9 +92,11 @@ const Progress: React.FC<{ step: number }> = ({ step }) => {
 
 const PaymentStep: React.FC<{
   bookingDetails: any,
+  booking: object,
   onSuccess: (gmeetLink: string, orderId?: string) => void,
+  onSlotTaken: (message: string) => void,
   onBack: () => void
-}> = ({ bookingDetails, onSuccess, onBack }) => {
+}> = ({ bookingDetails, booking, onSuccess, onSlotTaken, onBack }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -111,9 +109,11 @@ const PaymentStep: React.FC<{
         serviceId: bookingDetails.service.id,
         serviceName: bookingDetails.service.name,
         customer: { name: bookingDetails.name, email: bookingDetails.email, phone: bookingDetails.phone },
+        booking,
       });
       onSuccess('', orderId);
     } catch (err: any) {
+      if (err?.data?.code === 'SLOT_TAKEN') return onSlotTaken(err.message);
       if (!(err instanceof PaymentCancelledError)) setError(err?.message || 'The payment could not be completed.');
     } finally {
       setIsProcessing(false);
@@ -373,7 +373,27 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
   }, [searchParams]);
 
   const today = new Date().toISOString().split('T')[0];
-  const availableSlots = details.date ? getAvailableSlots(details.date) : [];
+  // Open times come from the server, which also enforces them
+  const [availableSlots, setAvailableSlots] = useState<string[] | null>(null);
+  const [slotsVersion, setSlotsVersion] = useState(0);
+  const [slotsFailed, setSlotsFailed] = useState(false);
+  useEffect(() => {
+    setAvailableSlots(null);
+    setSlotsFailed(false);
+    if (!details.date) return;
+    let current = true;
+    apiClient.get<{ times: string[] }>(`/api/availability?date=${details.date}`, { timeoutMs: 60_000 })
+      .then((d) => { if (current) setAvailableSlots(d.times); })
+      .catch(() => { if (current) setSlotsFailed(true); });
+    return () => { current = false; };
+  }, [details.date, slotsVersion]);
+
+  const backToSchedule = (message: string) => {
+    setFreeBookingError(message);
+    setDetails((d) => ({ ...d, time: '' }));
+    setSlotsVersion((v) => v + 1);
+    setStep(8);
+  };
 
   // The free-session entitlement comes from the paid career assessment result:
   // assessmentRef is an encoded URL like /assessments/career?id=<uuid>.
@@ -387,11 +407,11 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
     }
   };
 
-  const handleBookingSuccess = async (link: string, orderId?: string) => {
+  const buildBooking = (link = '', orderId?: string) => {
     const isOnline = details.sessionMode === 'online';
     const serviceName = details.mainConcerns.join(', ') || 'Consultation';
 
-    const emailBody = {
+    return {
       toName: details.name,
       customerEmail: details.email,
       serviceName: serviceName,
@@ -410,6 +430,11 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
       isFree: isFreeBooking,
       freeResultId: isFreeBooking ? extractFreeResultId() : undefined
     };
+  };
+
+  const handleBookingSuccess = async (link: string, orderId?: string) => {
+    const isOnline = details.sessionMode === 'online';
+    const emailBody = buildBooking(link, orderId);
 
     const confirmBooking = (serverLink?: string | null) => {
       localStorage.removeItem('career_booked_session_mode');
@@ -424,14 +449,21 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
       // showing the success screen.
       setFreeBookingError(null);
       try {
-        await apiClient.post('/api/send-booking-email', emailBody);
+        await apiClient.post('/api/send-booking-email', emailBody, { timeoutMs: 60_000 });
         console.log("Confirmation emails sent via Brevo.");
       } catch (error: any) {
         console.error("Failed to send confirmation emails:", error);
+        if (error.status === 409) {
+          backToSchedule(error.message);
+          return;
+        }
         if (error.status === 402) {
           setFreeBookingError('This free session link is not valid. The complimentary session is only available with the Career Assessment + Session package. Please book a regular session instead, or contact us if you believe this is a mistake.');
           return;
         }
+        // Anything else: the server did not confirm, so neither do we
+        setFreeBookingError('We could not confirm your booking. Please try again in a minute, or contact us if it keeps happening.');
+        return;
       }
       confirmBooking();
       return;
@@ -726,7 +758,7 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
 
                   <div>
                     <span className={LABEL}>Preferred time</span>
-                    {details.date ? (
+                    {details.date && availableSlots?.length ? (
                       <div className="flex flex-wrap gap-2" role="group" aria-label="Available time slots">
                         {availableSlots.map((t, i) => {
                           const on = details.time === t;
@@ -743,8 +775,15 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
                           );
                         })}
                       </div>
+                    ) : slotsFailed ? (
+                      <p role="alert" className="text-sm text-white/70 rounded-2xl bg-white/[0.05] px-4 py-3">
+                        We couldn't load the times.{' '}
+                        <button type="button" className="underline font-semibold" onClick={() => setSlotsVersion((v) => v + 1)}>Try again</button>
+                      </p>
                     ) : (
-                      <p className="text-sm text-white/50 rounded-2xl bg-white/[0.05] px-4 py-3">Pick a date to see the available times.</p>
+                      <p className="text-sm text-white/50 rounded-2xl bg-white/[0.05] px-4 py-3">
+                        {!details.date ? 'Pick a date to see the available times.' : availableSlots ? 'No times available on this day.' : 'Loading times...'}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -812,6 +851,8 @@ const BookingModal: React.FC<BookingModalProps> = ({ onClose }) => {
 
           {step === 9 && !isFreeBooking && !paidConfirm && (
             <PaymentStep
+              booking={buildBooking()}
+              onSlotTaken={backToSchedule}
               bookingDetails={{
                 ...details,
                 service: {

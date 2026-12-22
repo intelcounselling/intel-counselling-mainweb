@@ -1,5 +1,6 @@
 import { getOrder, markOrderPaid } from '../db.js';
 import { verifyCheckoutSignature, fetchPayment, capturePayment, toPaise } from '../razorpay.js';
+import { deliverBooking } from './send-booking-email.js';
 
 const PAID_STATES = ['PAID', 'USED'];
 
@@ -32,6 +33,8 @@ export async function settleRazorpayPayment(order, payment) {
   if (status !== 'captured') return false;
 
   await markOrderPaid(order.order_id);
+  // Not awaited: Razorpay and the browser must not wait on email
+  deliverBooking(order.order_id);
   return true;
 }
 

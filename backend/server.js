@@ -64,6 +64,8 @@ const PORT = process.env.PORT || 3001;
 // Daily data-retention job (dry-run unless RETENTION_ENABLED=true) — see src/retention.js
 const { scheduleRetention } = await import('./src/retention.js');
 scheduleRetention();
+const { scheduleBookingRetry } = await import('./src/api/send-booking-email.js');
+scheduleBookingRetry();
 
 app.listen(PORT, () => {
   console.log(`Unified Backend API Server running on port ${PORT}`);

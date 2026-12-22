@@ -4,7 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const prisma = require('../prisma');
 
 // Reads of a student's personal data by staff or parents are logged too (DPDP Rules)
-const SENSITIVE_READ = /\/(psychiatrist|admin\/students|admin\/schools\/[^/]+\/students|admin\/appointment-students|appointments\/[^/]+\/report|parent\/children)/;
+const SENSITIVE_READ = /\/(psychiatrist|admin\/students|admin\/schools\/[^/]+\/students|admin\/appointment-students|appointments\/[^/]+\/report|parent\/children|api\/admin\/)/;
 
 // Dedicated logger for audit trails
 const auditLogger = winston.createLogger({
@@ -61,4 +61,4 @@ function auditLog(req, res, next) {
   next();
 }
 
-module.exports = { auditLog };
+module.exports = { auditLog, SENSITIVE_READ };

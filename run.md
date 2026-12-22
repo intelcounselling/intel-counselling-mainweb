@@ -226,6 +226,23 @@ drop them.
 
 ---
 
+## Admin site (admin.intelcounselling.in)
+
+Screens live in the separate private repository `intel-counselling-admin`; the API is here
+(`/api/admin/*`, super admin only). To launch:
+
+1. Deploy this backend first. On start it adds the new columns and the `settings` table; the
+   Render build's `prisma db push` does the same.
+2. Deploy the public frontend (the booking form now reads open slots from the server).
+3. Create a Vercel project from `intel-counselling-admin` (framework: Vite) and add the `admin`
+   DNS record it asks for.
+4. Keep `ADMIN_MFA` on. The admin signs in with the school portal's super admin account; if that
+   account is flagged for a password reset, change the password in the portal first.
+
+Booked sessions keep their intake (encrypted) for 12 months, then it is deleted automatically.
+
+---
+
 ## Privacy & DPDP Act compliance
 
 What the code now does: parent/guardian consent for under-18s (website: emailed code;

@@ -37,11 +37,13 @@ export interface PaymentRequest {
   serviceId: string;
   serviceName: string;
   customer: { name?: string | null; email?: string | null; phone?: string | null };
+  // Session bookings: saved by the server before payment, so it can send the emails itself
+  booking?: object;
 }
 
 // Resolves with our order id once the server has verified the payment.
 // Rejects with PaymentCancelledError if the customer closes the window.
-export async function payWithRazorpay({ serviceId, serviceName, customer }: PaymentRequest): Promise<string> {
+export async function payWithRazorpay({ serviceId, serviceName, customer, booking }: PaymentRequest): Promise<string> {
   if (!(await loadCheckout())) {
     throw new Error('Could not load the payment window. Please check your internet connection.');
   }
@@ -52,6 +54,7 @@ export async function payWithRazorpay({ serviceId, serviceName, customer }: Paym
     customerName: customer.name || undefined,
     customerEmail: customer.email || undefined,
     customerPhone: customer.phone || undefined,
+    booking,
   });
 
   return new Promise<string>((resolve, reject) => {
