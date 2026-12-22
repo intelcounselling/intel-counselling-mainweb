@@ -16,7 +16,9 @@ const __dirname = dirname(__filename);
 // All queries are written once with `?` placeholders and translated to `$n`
 // for Postgres, so every function below has a single SQL source of truth.
 // ---------------------------------------------------------------------------
-const USE_PG = !!process.env.DATABASE_URL;
+// Client data can live apart from the school portal's (which Prisma keeps on DATABASE_URL)
+const DB_URL = process.env.CLIENT_DATABASE_URL || process.env.DATABASE_URL;
+const USE_PG = !!DB_URL;
 
 let pgPool = null;
 let sqliteDb = null;
@@ -27,11 +29,10 @@ function pgSql(sql) {
   return sql.replace(/\?/g, () => `$${++i}`);
 }
 
-async function initPg() {
-  const { default: pg } = await import('pg');
+export function pgOptions(connectionString) {
   let ssl;
   try {
-    const host = new URL(process.env.DATABASE_URL).hostname;
+    const host = new URL(connectionString).hostname;
     // Supabase poolers present certificates Node cannot verify against the
     // default CA bundle, so relax verification for non-local hosts.
     ssl = /localhost|127\.0\.0\.1|::1/.test(host)
@@ -40,7 +41,12 @@ async function initPg() {
   } catch (_) {
     ssl = { rejectUnauthorized: false };
   }
-  pgPool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl });
+  return { connectionString, ssl };
+}
+
+async function initPg() {
+  const { default: pg } = await import('pg');
+  pgPool = new pg.Pool(pgOptions(DB_URL));
   pgPool.on('error', (err) => console.error('Postgres pool error:', err.message));
 
   await pgPool.query(`

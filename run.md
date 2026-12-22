@@ -243,6 +243,26 @@ Booked sessions keep their intake (encrypted) for 12 months, then it is deleted 
 
 ---
 
+## Separate database for client data
+
+With `CLIENT_DATABASE_URL` set, client accounts, assessment results, orders, consents, availability and
+bookings live there; the school portal stays on `DATABASE_URL`. Unset, everything is shared as before.
+School family-package payments are recorded with the client orders. The admin still signs in with the
+portal super admin.
+
+Switching over (quiet hour; the site is down meanwhile):
+
+1. Deploy this code. Create an empty Postgres database, using the same kind of connection address as
+   `DATABASE_URL`. On Supabase, turn off the new project's Data API (this app does not use it).
+2. Suspend the Render service, so nothing is written mid-copy. Razorpay retries its webhooks.
+3. From `backend/`, with `DATABASE_URL` (current) and `CLIENT_DATABASE_URL` (new) set in your shell:
+   `node scripts/copy-client-data.js`. It copies all or nothing and prints row counts.
+4. In Render add `CLIENT_DATABASE_URL`, resume the service, and check bookings in the admin site.
+5. Once confirmed, delete the old client tables from the school database (back it up first). Until then
+   client data is still in both. `prisma db push` recreates them empty; that is harmless.
+
+---
+
 ## Privacy & DPDP Act compliance
 
 What the code now does: parent/guardian consent for under-18s (website: emailed code;

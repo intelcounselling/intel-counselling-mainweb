@@ -13,6 +13,7 @@ process.env.RAZORPAY_KEY_SECRET = 'test-razorpay-secret';
 process.env.JWT_ACCESS_SECRET = 'test-access-secret';
 process.env.BREVO_API_KEY = 'test';
 delete process.env.DATABASE_URL;
+delete process.env.CLIENT_DATABASE_URL;
 const TMP_DB = path.join(os.tmpdir(), `intel-review-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`);
 process.env.SQLITE_PATH = TMP_DB;
 

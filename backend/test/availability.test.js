@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 
 delete process.env.DATABASE_URL;
+delete process.env.CLIENT_DATABASE_URL;
 const TMP_DB = path.join(os.tmpdir(), `intel-slots-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`);
 process.env.SQLITE_PATH = TMP_DB;
 

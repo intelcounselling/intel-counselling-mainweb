@@ -16,6 +16,7 @@ process.env.RAZORPAY_KEY_SECRET = 'test-razorpay-secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'test-razorpay-webhook-secret';
 delete process.env.BREVO_API_KEY; // never send real email from tests
 delete process.env.DATABASE_URL;  // tests always run against the SQLite driver
+delete process.env.CLIENT_DATABASE_URL;
 const TMP_DB = path.join(os.tmpdir(), `intel-test-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`);
 process.env.SQLITE_PATH = TMP_DB;
 
