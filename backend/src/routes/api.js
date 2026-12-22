@@ -27,6 +27,7 @@ import { testsHandler as intellTestsHandler, statusHandler as intellStatusHandle
 import { countUsers } from '../db.js';
 import { openSlots, isDate } from '../availability.js';
 import { createAdminRouter } from './admin.js';
+import limits from '../mindbridge/middleware/rateLimit.middleware.js';
 import { isDemoMode, getPrices } from '../pricing.js';
 
 const router = express.Router();
@@ -57,6 +58,8 @@ const generalLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many requests. Please try again later.' },
 });
+
+const perAccount = limits.accountLimiter();
 
 router.use(generalLimiter);
 
@@ -93,7 +96,7 @@ router.get('/availability', async (req, res) => {
 });
 router.use('/admin', createAdminRouter());
 router.post('/register', authLimiter, registerHandler);
-router.post('/login', authLimiter, loginHandler);
+router.post('/login', authLimiter, perAccount, loginHandler);
 router.post('/google-login', authLimiter, googleLoginHandler);
 router.get('/profile', profileHandler);
 // Parent / guardian consent for under-18 accounts (DPDP Act)
@@ -103,11 +106,11 @@ router.post('/guardian-consent/verify', authLimiter, guardianVerifyHandler);
 router.get('/my-data', myDataHandler);
 router.delete('/account', deleteAccountHandler);
 router.put('/profile', profileHandler);
-router.post('/verify-email', authLimiter, verifyEmailHandler);
+router.post('/verify-email', authLimiter, perAccount, verifyEmailHandler);
 router.post('/resend-verification', authLimiter, resendVerificationHandler);
 router.post('/logout-all', authLimiter, logoutAllHandler);
 router.post('/forgot-password', authLimiter, forgotPasswordHandler);
-router.post('/verify-otp', authLimiter, verifyOtpHandler);
+router.post('/verify-otp', authLimiter, perAccount, verifyOtpHandler);
 router.post('/link-result', linkResultHandler);
 router.get('/user-results', userResultsHandler);
 router.get('/career-access', careerAccessHandler);

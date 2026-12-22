@@ -5,6 +5,7 @@ const { sendCredentialsEmail } = require('../services/email.service');
 const { generateDetailedStudentReport } = require('../services/pdf.service');
 const logger = require('../utils/logger');
 const { handleError } = require('../utils/errorHandler');
+const { safeLink } = require('../utils/safeLink');
 const { STAFF_VISIBLE, isSchoolAdmin, staffResultsWhere, staffAlertsWhere } = require('../utils/privacy');
 const crypto = require('crypto');
 
@@ -99,6 +100,7 @@ async function getMainWebsiteTestStats() {
 
 async function getDashboard(req, res) {
   try {
+    const own = isSchoolAdmin(req) ? { schoolId: req.user.schoolId } : {};
     const [
       totalSchools,
       totalStudents,
@@ -107,13 +109,14 @@ async function getDashboard(req, res) {
       recentAlerts,
       mainWebsiteStats,
     ] = await Promise.all([
-      prisma.school.count({ where: { isActive: true } }),
-      prisma.user.count({ where: { role: 'STUDENT', isActive: true } }),
-      prisma.user.count({ where: { role: 'PARENT', isActive: true } }),
+      prisma.school.count({ where: { isActive: true, ...(isSchoolAdmin(req) && { id: req.user.schoolId }) } }),
+      prisma.user.count({ where: { role: 'STUDENT', isActive: true, ...own } }),
+      prisma.user.count({ where: { role: 'PARENT', isActive: true, ...own } }),
       prisma.alert.count({
-        where: { firedAt: { gte: new Date(new Date().setDate(1)) } },
+        where: { firedAt: { gte: new Date(new Date().setDate(1)) }, ...(isSchoolAdmin(req) && { student: own }) },
       }),
       prisma.alert.findMany({
+        where: staffAlertsWhere(req),
         take: 5,
         orderBy: { firedAt: 'desc' },
         include: {
@@ -263,8 +266,10 @@ async function createSchool(req, res) {
 async function getSchools(req, res) {
   try {
     const { skip, take, page, limit } = parsePagination(req.query);
+    const where = isSchoolAdmin(req) ? { id: req.user.schoolId } : {};
     const [schools, total] = await Promise.all([
       prisma.school.findMany({
+        where,
         skip,
         take,
         orderBy: { createdAt: 'desc' },
@@ -272,7 +277,7 @@ async function getSchools(req, res) {
           _count: { select: { users: { where: { role: 'STUDENT' } }, families: true } },
         },
       }),
-      prisma.school.count(),
+      prisma.school.count({ where }),
     ]);
     res.json({ schools, pagination: buildPaginationMeta(total, page, limit) });
   } catch (err) {
@@ -550,6 +555,7 @@ async function resetUserPassword(req, res) {
       where: { id },
       data: { passwordHash, mustResetPassword: true },
     });
+    await prisma.refreshToken.deleteMany({ where: { userId: id } });
 
     // Keep Firebase password in sync (non-blocking)
     updateFirebasePassword(user.email, plainPassword).catch(() => {});
@@ -769,6 +775,8 @@ async function createStudentInClass(req, res) {
       const existing = await prisma.user.findUnique({ where: { email: userEmail } });
       if (existing) return res.status(400).json({ error: `Email ${userEmail} is already registered` });
     }
+
+    if (!(await prisma.class.findFirst({ where: { id: classId, schoolId } }))) return res.status(404).json({ error: 'Class not found' });
 
     const creds = await generateCredentials(firstName, lastName, school.accessCode);
     userEmail = userEmail || creds.email;
@@ -1142,17 +1150,19 @@ async function getAdminAppointments(req, res) {
           select: {
             id: true, firstName: true, lastName: true, grade: true,
             school: { select: { id: true, name: true } },
-            alerts: { where: { status: 'UNREAD' }, select: { id: true, severity: true } },
+            alerts: { where: { status: 'UNREAD', ...staffAlertsWhere(req) }, select: { id: true, severity: true } },
           },
         },
         psychiatrist: { select: { id: true, firstName: true, lastName: true } },
         results: {
+          ...(isSchoolAdmin && { where: staffResultsWhere(req) }),
           include: { test: { select: { name: true, category: true } } },
         },
       },
     });
 
-    res.json({ appointments });
+    // The counsellor's session notes are not for the school
+    res.json({ appointments: isSchoolAdmin ? appointments.map((a) => ({ ...a, notes: a.psychiatristId === req.user.id ? a.notes : null })) : appointments });
   } catch (err) {
     handleError(res, err, 'getAdminAppointments');
   }
@@ -1165,6 +1175,15 @@ async function createAdminAppointment(req, res) {
     if (!patientId || !slot) {
       return res.status(400).json({ error: 'patientId and slot are required' });
     }
+    const patient = await prisma.user.findFirst({
+      where: { id: patientId, role: 'STUDENT', ...(isSchoolAdmin(req) && { schoolId: req.user.schoolId }) },
+      select: { id: true },
+    });
+    if (!patient) return res.status(404).json({ error: 'Student not found' });
+    // Only this student's results, and never picked by a school
+    const results = !isSchoolAdmin(req) && resultIds?.length
+      ? await prisma.testResult.findMany({ where: { id: { in: resultIds }, studentId: patientId, ...STAFF_VISIBLE }, select: { id: true } })
+      : [];
 
     // The SUPER_ADMIN conducts the session themselves — the separate
     // psychiatrist role has been removed.
@@ -1178,10 +1197,8 @@ async function createAdminAppointment(req, res) {
         psychiatristId,
         slot: new Date(slot),
         notes: notes || null,
-        meetingLink: meetingLink || null,
-        ...(resultIds?.length && {
-          results: { connect: resultIds.map(id => ({ id })) },
-        }),
+        meetingLink: safeLink(meetingLink),
+        ...(results.length && { results: { connect: results } }),
       },
       include: {
         patient: { include: { familyAsStudent: { include: { parents: true } } } },
@@ -1200,7 +1217,7 @@ async function createAdminAppointment(req, res) {
           psychiatristName: `${appointment.psychiatrist.firstName} ${appointment.psychiatrist.lastName}`,
           slot,
           notes,
-          meetingLink,
+          meetingLink: safeLink(meetingLink),
         });
       } catch (e) {}
     }

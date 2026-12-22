@@ -9,7 +9,7 @@ import api from '../../lib/axios';
 import { ROLE_DASHBOARDS } from '../../utils/roleGuard';
 
 // Firebase imports
-import { signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
+import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider } from '../../lib/firebase';
 
 export default function Login() {
@@ -29,7 +29,9 @@ export default function Login() {
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const GreetIcon = hour >= 6 && hour < 18 ? Sun : Moon;
 
-  const redirect = new URLSearchParams(location.search).get('redirect');
+  // Only a page of this site: a link like /login?redirect=/\evil.example must not lead away from it
+  const wanted = new URLSearchParams(location.search).get('redirect');
+  const redirect = /^\/(?![/\\])[^\\\s]*$/.test(wanted || '') ? wanted : null;
 
   // Save the session, then play a short welcome before moving on
   const finish = (userData) => {
@@ -46,33 +48,18 @@ export default function Login() {
     setLoading(true);
 
     try {
-      let userData;
-      try {
-        // Try Firebase Auth First
-        await signInWithEmailAndPassword(auth, form.email.trim().toLowerCase(), form.password);
-        
-        // Fetch user context from backend using the interceptor (which now attaches the Firebase token)
-        const { data } = await api.get('/auth/me');
-        // Our mock auth flow expects the token in data.accessToken if we were using JWT, 
-        // but for Firebase we'll just store the user and let interceptors handle the token
-        userData = { user: data.user, accessToken: null }; 
-      } catch (fbErr) {
-        console.warn('Firebase login failed or unconfigured, falling back to local auth:', fbErr);
-        // A half-finished Firebase session must not stand in for the password + code path
-        await auth.signOut().catch(() => {});
-        // Fallback to local JWT auth
-        const { data } = await api.post('/auth/login', {
-          email: form.email.trim().toLowerCase(),
-          password: form.password,
-        });
-        if (data.mfaRequired) {
-          setMfaToken(data.mfaToken);
-          return;
-        }
-        userData = data;
+      // A leftover Google session would otherwise be sent instead of this sign-in
+      await auth.signOut().catch(() => {});
+      const { data } = await api.post('/auth/login', {
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+      });
+      if (data.mfaRequired) {
+        setMfaToken(data.mfaToken);
+        return;
       }
 
-      finish(userData);
+      finish(data);
     } catch (err) {
       const apiErr = err.response?.data?.error;
       if (apiErr && typeof apiErr === 'object') {

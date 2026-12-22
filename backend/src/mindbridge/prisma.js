@@ -14,7 +14,8 @@ if (process.env.NODE_ENV !== 'production') {
 // Encrypt the most sensitive fields on every write; decrypt on every read (including
 // results loaded through other models). Older plaintext rows stay readable.
 const ENCRYPTED = {
-  testResult: { answers: [encryptJson, decryptJson] },
+  testResult: { answers: [encryptJson, decryptJson], subScores: [encryptJson, decryptJson] },
+  concern: { message: [encryptText, decryptText] },
   counsellingNote: { summary: [encryptText, decryptText], goals: [encryptText, decryptText], nextSteps: [encryptText, decryptText] },
   appointment: { notes: [encryptText, decryptText] },
 };

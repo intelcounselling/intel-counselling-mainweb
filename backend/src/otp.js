@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { emailLayout, p, codeBox, panel, note } from './emailTheme.js';
+import { escapeHtml } from './escape.js';
 
 // Shared OTP machinery for email verification and password reset.
 // Security properties:
@@ -39,8 +40,8 @@ export function otpMatches(providedOtp, storedHash) {
 }
 
 function otpBodyHtml(name, otp, minutes, purposeLabel, guardian = false, childName = '') {
-  const firstName = String(name || 'there').split(' ')[0].slice(0, 50);
-  const child = String(childName || 'your child').slice(0, 60);
+  const firstName = escapeHtml(String(name || 'there').split(' ')[0].slice(0, 50));
+  const child = escapeHtml(String(childName || 'your child').slice(0, 60));
   const intro = guardian
     ? `Hello ${firstName}, <strong>${child}</strong> would like to use Intel Counselling's assessments, and because they are under 18 we need a parent or guardian to say yes first.`
     : `Hi ${firstName}, here is your 6-digit code. Enter it on the website to continue.`;
@@ -132,7 +133,7 @@ export async function sendPasswordChangedEmail(to, name) {
     return true;
   }
 
-  const firstName = String(name || 'there').split(' ')[0].slice(0, 50);
+  const firstName = escapeHtml(String(name || 'there').split(' ')[0].slice(0, 50));
   const html = emailLayout({
     title: 'Your password was changed',
     preheader: 'Your Intel Counselling password was just changed.',

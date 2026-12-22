@@ -30,6 +30,13 @@ function pgSql(sql) {
 }
 
 export function pgOptions(connectionString) {
+  // With the provider's CA certificate (PEM) the server's identity is checked too, not only encrypted
+  const ca = process.env.DATABASE_CA_CERT;
+  if (ca) {
+    const url = new URL(connectionString);
+    url.searchParams.delete('sslmode'); // it would override the check below
+    return { connectionString: url.toString(), ssl: { ca: ca.replace(/\\n/g, '\n'), rejectUnauthorized: true } };
+  }
   let ssl;
   try {
     const host = new URL(connectionString).hostname;

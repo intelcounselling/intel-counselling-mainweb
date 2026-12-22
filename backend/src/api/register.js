@@ -39,7 +39,7 @@ export default async function handler(req, res) {
     const userId = crypto.randomUUID();
     const hashedPassword = await hashPassword(password);
 
-    await createUser(userId, name, trimmedEmail, hashedPassword, phone || null);
+    await createUser(userId, String(name).slice(0, 100), trimmedEmail, hashedPassword, phone ? String(phone).slice(0, 30) : null);
 
     // Issue an email-verification code. The account stays unverified (no
     // session token) until the code is confirmed via /api/verify-email.

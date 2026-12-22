@@ -49,6 +49,10 @@ async function logout(req, res) {
 
 async function resetPassword(req, res) {
   try {
+    // Without the current password, only a forced first-time change is allowed
+    if (!req.user.mustResetPassword) {
+      return res.status(403).json({ error: 'Please change your password from Settings.' });
+    }
     const { newPassword } = req.body;
     if (!newPassword || newPassword.length < 8) {
       return res.status(400).json({ error: 'Password must be at least 8 characters' });

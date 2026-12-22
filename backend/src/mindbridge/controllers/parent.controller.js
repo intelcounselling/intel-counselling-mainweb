@@ -4,6 +4,7 @@ const { sendAppointmentEmail } = require('../services/email.service');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 const { handleError } = require('../utils/errorHandler');
 const { calculateScore } = require('../utils/scoringLogic');
+const { safeLink } = require('../utils/safeLink');
 
 // ── Dashboard ─────────────────────────────────────────────────
 
@@ -131,7 +132,8 @@ async function getChildResult(req, res) {
 
 async function bookAppointment(req, res) {
   try {
-    const { childId, slot, notes, meetingLink } = req.body;
+    const { childId, slot, notes } = req.body;
+    const meetingLink = safeLink(req.body.meetingLink);
 
     // Verify child belongs to parent's family
     const parent = await prisma.user.findUnique({

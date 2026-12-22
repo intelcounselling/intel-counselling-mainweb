@@ -15,7 +15,6 @@ async function verifyToken(req, res, next) {
     const token = authHeader.slice(7);
     let payload;
     let emailFromFirebase = null;
-    let firebaseEmailVerified = false;
 
     const { admin, initialized } = require('../config/firebaseAdmin');
 
@@ -23,8 +22,12 @@ async function verifyToken(req, res, next) {
       if (initialized) {
         // Try Firebase first
         const decodedToken = await admin.auth().verifyIdToken(token);
+        // Anyone can create a Firebase password account for any address, and those passwords
+        // outlive a portal password change, so only a verified Google sign-in counts.
+        if (decodedToken.email_verified !== true || decodedToken.firebase?.sign_in_provider !== 'google.com') {
+          return res.status(401).json({ error: 'Please sign in again.' });
+        }
         emailFromFirebase = decodedToken.email;
-        firebaseEmailVerified = decodedToken.email_verified === true;
       } else {
         throw new Error('Firebase Admin not initialized');
       }
@@ -62,12 +65,6 @@ async function verifyToken(req, res, next) {
 
     if (!user || !user.isActive) {
       return res.status(401).json({ error: 'User not found or inactive' });
-    }
-
-    // The super admin may sign in with Google, but only with a Google-verified email, so nobody
-    // can reach this account by creating a look-alike sign-in with the admin's address.
-    if (emailFromFirebase && user.role === 'SUPER_ADMIN' && !firebaseEmailVerified) {
-      return res.status(401).json({ error: 'Please verify your email with Google to sign in as an admin.', code: 'ADMIN_EMAIL_UNVERIFIED' });
     }
 
     // If they authenticated via Firebase (e.g., Google) and still have mustResetPassword flagged,

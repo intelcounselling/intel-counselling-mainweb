@@ -12,6 +12,9 @@ const routes = require('./routes');
 
 const app = express();
 app.set('trust proxy', 1);
+// Whatever a controller selects, these never leave the server
+const SECRET_FIELDS = ['passwordHash', 'otpCode', 'otpExpiresAt'];
+app.set('json replacer', (key, value) => (SECRET_FIELDS.includes(key) ? undefined : value));
 
 // ── Security ──────────────────────────────────────────────────
 app.use(helmet({

@@ -150,12 +150,16 @@ async function logout(refreshToken) {
   await prisma.refreshToken.deleteMany({ where: { token: hashedRefreshToken } });
 }
 
+// A stolen sign-in must not outlive a password change
+const endSessions = (userId) => prisma.refreshToken.deleteMany({ where: { userId } });
+
 async function resetPassword(userId, newPassword) {
   const hash = await bcrypt.hash(newPassword, 12);
   await prisma.user.update({
     where: { id: userId },
     data: { passwordHash: hash, mustResetPassword: false },
   });
+  await endSessions(userId);
 }
 
 async function changePassword(userId, currentPassword, newPassword) {
@@ -172,6 +176,7 @@ async function changePassword(userId, currentPassword, newPassword) {
     where: { id: userId },
     data: { passwordHash: hash },
   });
+  await endSessions(userId);
 }
 
 async function updateProfile(userId, { firstName, lastName, phone }) {
@@ -251,6 +256,7 @@ async function verifyOTPAndResetPassword(email, otp, newPassword) {
       mustResetPassword: false,
     },
   });
+  await endSessions(user.id);
 
   return true;
 }

@@ -1,6 +1,7 @@
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || 'uploads';
 
@@ -24,8 +25,8 @@ const storage = multer.diskStorage({
     cb(null, dest);
   },
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    const name = `${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`;
+    const ext = isCsvFile(file) ? '.csv' : `.${file.mimetype.split('/')[1]}`;
+    const name = `${crypto.randomUUID()}${ext}`;
     cb(null, name);
   },
 });
