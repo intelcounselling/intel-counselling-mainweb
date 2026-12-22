@@ -24,6 +24,10 @@ jobs:
           set -e
           find backend/src backend/server.js backend/scripts -name "*.js" -print0 | xargs -0 -n1 node --check
 
+      - name: Generate database client
+        working-directory: backend
+        run: npx prisma generate
+
       - name: Backend tests
         run: npm test --workspace=backend --if-present
         env:
