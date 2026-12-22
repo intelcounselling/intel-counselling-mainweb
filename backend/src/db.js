@@ -581,6 +581,18 @@ export async function releaseOrder(orderId) {
   return changes > 0;
 }
 
+// Dismisses a paid session that has no booking. CANCELLED cannot be paid or used
+// again and holds no time. It does not refund anything.
+export async function cancelOrder(orderId) {
+  const changes = await run(
+    `UPDATE orders SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP
+     WHERE order_id = ? AND service_id LIKE 'session%' AND status IN ('PAID', 'USED')
+       AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.order_id = orders.order_id)`,
+    [orderId]
+  );
+  return changes > 0;
+}
+
 // Session booking saved before payment (encrypted); null clears it once sent.
 export async function setOrderBooking(orderId, booking, iv) {
   await run('UPDATE orders SET booking = ?, booking_iv = ? WHERE order_id = ?', [booking, iv, orderId]);

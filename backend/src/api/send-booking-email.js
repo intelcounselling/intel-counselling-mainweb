@@ -2,7 +2,7 @@ import PDFDocument from 'pdfkit';
 import { escapeHtml, plainText } from '../escape.js';
 import { emailLayout, p as para, panel, facts, button, h3 } from '../emailTheme.js';
 import crypto from 'crypto';
-import { getOrder, markOrderUsed, releaseOrder, getResultFull, createBooking, getBookingsByOrder, setOrderBooking, getUnsentBookingOrderIds, getUnconfirmedBookingOrders, purgeUnpaidBookings, setOrderSlot, purgeOldBookingDetails, purgeOldOrderBookings } from '../db.js';
+import { getOrder, markOrderUsed, releaseOrder, getResultFull, createBooking, getBookingsByOrder, setOrderBooking, getUnsentBookingOrderIds, getUnconfirmedBookingOrders, purgeUnpaidBookings, setOrderSlot, purgeOldBookingDetails, purgeOldOrderBookings, cancelOrder } from '../db.js';
 import { fetchOrderPayments } from '../razorpay.js';
 import { settleRazorpayPayment } from './verify-payment.js';
 import { encrypt, decrypt } from '../encryption.js';
@@ -472,6 +472,9 @@ export async function recoverBooking(orderId) {
   }
   return deliverBooking(orderId);
 }
+
+// Not while its emails are going out
+export const cancelBooking = async (orderId) => !inFlight.has(orderId) && cancelOrder(orderId);
 
 // Catches payments that neither the browser nor the webhook reported.
 // ponytail: one Razorpay call per unpaid checkout of the last 7 days, every run;

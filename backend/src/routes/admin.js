@@ -10,7 +10,7 @@ import { decrypt } from '../encryption.js';
 import { getAvailability, saveAvailability } from '../availability.js';
 import { fetchOrderPayments } from '../razorpay.js';
 import { settleRazorpayPayment } from '../api/verify-payment.js';
-import { buildBookingEmails, sendBrevo, recoverBooking } from '../api/send-booking-email.js';
+import { buildBookingEmails, sendBrevo, recoverBooking, cancelBooking } from '../api/send-booking-email.js';
 
 const require = createRequire(import.meta.url);
 const jwt = require('jsonwebtoken');
@@ -117,6 +117,13 @@ export function createAdminRouter(guards = [accessLog, adminOnly], { verify = ve
     res.json({ success: true });
   });
 
+  router.post('/unsent/:orderId/cancel', async (req, res) => {
+    if (!(await cancelBooking(req.params.orderId))) {
+      return res.status(409).json({ error: 'This payment cannot be cancelled: it is unpaid, already booked, or being sent right now.' });
+    }
+    res.json({ success: true });
+  });
+
   router.get('/payments', async (req, res) => {
     res.json({
       orders: (await listOrders()).map((o) => ({ orderId: o.order_id, serviceId: o.service_id, amount: o.amount, status: o.status, createdAt: o.created_at })),
@@ -128,8 +135,12 @@ export function createAdminRouter(guards = [accessLog, adminOnly], { verify = ve
     if (!order?.gateway_order_id) return res.status(404).json({ error: 'No Razorpay order for this payment' });
     const { items = [] } = await fetchOrderPayments(order.gateway_order_id);
     const payment = items.find((p) => p.status === 'captured') || items.find((p) => p.status === 'authorized');
-    if (payment) await settleRazorpayPayment(order, payment);
-    res.json({ status: (await getOrder(order.order_id)).status });
+    if (payment && order.status !== 'CANCELLED') await settleRazorpayPayment(order, payment);
+    const has = (s) => items.some((p) => p.status === s);
+    res.json({
+      status: (await getOrder(order.order_id)).status,
+      razorpay: ['captured', 'authorized', 'refunded', 'failed'].find(has) || null, // what Razorpay says now
+    });
   });
 
   router.get('/availability', async (req, res) => res.json(await getAvailability()));
